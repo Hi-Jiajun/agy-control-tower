@@ -23,8 +23,10 @@ import {
   summarizeFlightEvents,
 } from '../../lib/logger.mjs';
 import {
+  assertSafeTargetWithinRoot,
   atomicWriteText,
   findExistingRegistry,
+  getWorkspaceSettingsDir,
   loadKnownWorkspaces,
   MANAGED_REGISTRY_VIRTUAL_REL,
   normalizeWorkspaceInput,
@@ -41,6 +43,7 @@ import {
   deleteQueueRow,
   extractTemplatesFromMarkdown,
   parseRegistry,
+  rolloverArchivedSessions,
   updateControllerSection,
   updateLeaseSection,
   upsertActiveSessionRow,
@@ -96,9 +99,11 @@ import { isLeaseIdle } from './ui-logic.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(__dirname, '..', '..');
 
-const MAX_FILE_BYTES = 512 * 1024;
-const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_CACHE_ENTRIES = 200;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 3 * 1024 * 1024;
+const INLINE_RAW_CONTENT_MAX_BYTES = 128 * 1024;
+const SNAPSHOT_ARCHIVED_LIMIT = 30;
+const MAX_CACHE_ENTRIES = 240;
 const MULTI_WS_CACHE_TTL_MS = 5000;
 const SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
@@ -171,7 +176,7 @@ function readPluginMeta() {
   return {
     name: raw?.name || 'control-tower',
     displayName: raw?.displayName || 'Control Tower',
-    version: raw?.version || '1.10.0',
+    version: raw?.version || '1.11.0',
   };
 }
 
@@ -434,7 +439,10 @@ class ControlTowerServer {
     }
   }
 
-  #buildSnapshot(wsRaw, { recentOverride = null, allowRecentFallback = true } = {}) {
+  #buildSnapshot(
+    wsRaw,
+    { recentOverride = null, allowRecentFallback = true, includeRawContent = false } = {}
+  ) {
     const dataDir = getDataDir();
     const plugin = readPluginMeta();
     const recent = recentOverride || loadRecentWorkspaces();
@@ -537,7 +545,13 @@ class ControlTowerServer {
     }
 
     const content = readFileSync(found.absPath, 'utf8');
+    const contentBytes = Buffer.byteLength(content, 'utf8');
     const parsed = parseRegistry(content);
+    const archivedTotal = parsed.archivedSessions.length;
+    parsed.archivedTotal = archivedTotal;
+    if (parsed.archivedSessions.length > SNAPSHOT_ARCHIVED_LIMIT) {
+      parsed.archivedSessions = parsed.archivedSessions.slice(-SNAPSHOT_ARCHIVED_LIMIT);
+    }
     const ctrlId = String(parsed.controller.currentControllerId || '').trim();
     if (ctrlId) {
       parsed.controller.telemetry = inspectById(ctrlId, {
@@ -569,6 +583,7 @@ class ControlTowerServer {
       focusCooldownSec: resolved.plugin.focusCooldownSec,
       activeControllerId: ctrlId,
       handoverIgnored,
+      controllerLastUpdatedAt: parsed.controller?.telemetry?.lastUpdatedAt || '',
     });
     const attention = buildUnifiedAttentionBanner(wsInboxSummary, {
       activeControllerId: ctrlId,
@@ -584,6 +599,7 @@ class ControlTowerServer {
       topLevel: parsed.activeSessions,
     };
 
+    const contentOmitted = !includeRawContent && contentBytes > INLINE_RAW_CONTENT_MAX_BYTES;
     return this.#attachSnapshotSig({
       plugin,
       workspace: wsReal,
@@ -594,7 +610,9 @@ class ControlTowerServer {
       registryRelPath: found.relPath,
       registryPath: found.absPath,
       hash: sha256(content),
-      content,
+      content: contentOmitted ? '' : content,
+      contentOmitted,
+      contentBytes,
       parsed,
       templates,
       settings: settingsPayload,
@@ -904,7 +922,11 @@ class ControlTowerServer {
     if (req.method === 'GET' && url.pathname === '/api/snapshot') {
       const wsParam = url.searchParams.get('workspace') || '';
       const unbound = url.searchParams.get('unbound') === '1';
-      const snap = this.#buildSnapshot(wsParam, { allowRecentFallback: !unbound });
+      const includeRaw = url.searchParams.get('includeRaw') === '1';
+      const snap = this.#buildSnapshot(wsParam, {
+        allowRecentFallback: !unbound,
+        includeRawContent: includeRaw,
+      });
       if (wsParam && snap.workspace) {
         this.#activateWorkspaceIfIdle(snap.workspace, dataDir);
       }
@@ -913,6 +935,33 @@ class ControlTowerServer {
         return this.#sendJson(res, 200, { unchanged: true, stateSig: snap.stateSig, workspace: snap.workspace });
       }
       return this.#sendJson(res, 200, snap);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/registry/raw') {
+      const wsReal = normalizeWorkspaceInput(url.searchParams.get('workspace') || '', {
+        throwOnInvalid: true,
+      });
+      if (!wsReal) throw new HttpError(400, 'workspace is required');
+      const resolved = resolveEffectiveSettings({
+        dataDir,
+        wsReal,
+        pluginRoot: PLUGIN_ROOT,
+        env: process.env,
+      });
+      const found = findExistingRegistry(wsReal, {
+        dataDir,
+        workspaceSettings: resolved.workspace,
+      });
+      if (!found) throw new HttpError(404, 'SESSION-REGISTRY.md not found in workspace');
+      const content = readFileSync(found.absPath, 'utf8');
+      return this.#sendJson(res, 200, {
+        ok: true,
+        workspace: wsReal,
+        relPath: found.relPath,
+        hash: sha256(content),
+        contentBytes: Buffer.byteLength(content, 'utf8'),
+        content,
+      });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/settings') {
@@ -1449,13 +1498,59 @@ class ControlTowerServer {
       return this.#sendJson(res, 200, { ok: true, snapshot: this.#buildSnapshot(wsReal) });
     }
 
+    if (url.pathname === '/api/registry/rollover-archive') {
+      const { wsReal, target, content } = this.#loadRegistryForMutation(body);
+      return await this.#withWorkspaceMutex(wsReal, async () => {
+        const keepCount = Math.max(5, Math.min(500, Math.trunc(Number(body.keepCount) || 50)));
+        const isManaged = target.relPath === MANAGED_REGISTRY_VIRTUAL_REL;
+        let archiveAbs = '';
+        let archiveRelPath = '';
+        if (isManaged) {
+          const wsSettingsDir = getWorkspaceSettingsDir(dataDir, wsReal);
+          archiveAbs = assertSafeTargetWithinRoot(dataDir, join(wsSettingsDir, 'SESSION-ARCHIVE.md'), {
+            allowMissing: true,
+            rootLabel: 'plugin_data',
+          });
+          archiveRelPath = '@plugin_data/SESSION-ARCHIVE.md';
+        } else {
+          const regDir = dirname(target.absPath);
+          archiveAbs = assertSafeTargetWithinRoot(wsReal, join(regDir, 'SESSION-ARCHIVE.md'), {
+            allowMissing: true,
+            rootLabel: 'workspace',
+          });
+          const relDir = dirname(target.relPath);
+          archiveRelPath = relDir === '.' ? 'SESSION-ARCHIVE.md' : `${relDir}/SESSION-ARCHIVE.md`;
+        }
+        const existingArchive = existsSync(archiveAbs) ? readFileSync(archiveAbs, 'utf8') : '';
+        const rolled = rolloverArchivedSessions(content, existingArchive, { keepCount });
+        if (rolled.rolledCount > 0) {
+          atomicWriteText(archiveAbs, rolled.nextArchiveMd);
+          atomicWriteText(target.absPath, rolled.nextRegistryMd);
+          this.#logFlightSafe({
+            level: 'info',
+            source: 'sidecar',
+            event: 'registry_archive_rolled_over',
+            message: `Rolled over ${rolled.rolledCount} archived rows to ${archiveRelPath} (kept ${rolled.keptCount})`,
+            detail: { rolledCount: rolled.rolledCount, keptCount: rolled.keptCount, archiveRelPath },
+          });
+        }
+        return this.#sendJson(res, 200, {
+          ok: true,
+          rolledCount: rolled.rolledCount,
+          keptCount: rolled.keptCount,
+          archiveRelPath,
+          snapshot: this.#buildSnapshot(wsReal),
+        });
+      });
+    }
+
     if (url.pathname === '/api/registry/save') {
       const { wsReal, target } = this.#loadRegistryForMutation(body);
       if (typeof body.content !== 'string') {
         throw new HttpError(400, 'content must be a string');
       }
       if (Buffer.byteLength(body.content, 'utf8') > MAX_FILE_BYTES) {
-        throw new HttpError(413, 'SESSION-REGISTRY.md exceeds 512KB cap');
+        throw new HttpError(413, 'SESSION-REGISTRY.md exceeds 2MB cap');
       }
       atomicWriteText(target.absPath, body.content);
       return this.#sendJson(res, 200, { ok: true, snapshot: this.#buildSnapshot(wsReal) });

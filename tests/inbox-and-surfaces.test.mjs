@@ -174,6 +174,52 @@ test('Phase 2: Inbox Focus Gate, priority ordering, passive digest, and zero-tok
     assert.equal(sumRecovered.unreadCounts.P0, 0, 'Recovered worker P0 must auto-resolve');
     assert.equal(sumRecovered.unreadCounts.P1, 0, 'Archived stuck worker P1 must auto-resolve');
 
+    // v1.11.0: Repeated compactions (2 -> 3 -> 4) update a single P2 item in place and auto-resolve once archived
+    const sweepComp3 = evaluateSentinelSweep({
+      dataDir,
+      wsReal: ws,
+      nowMs: now + 46 * 60 * 1000,
+      activeSessions: [
+        {
+          conversationId: wErr,
+          topic: '编译模块A',
+          status: 'ACTIVE',
+          telemetry: {
+            exists: true,
+            maxStepIndex: 20,
+            compactions: 4,
+            lastStatus: 'RUNNING',
+            lastError: '',
+            lastUpdatedAt: new Date(now + 45.8 * 60 * 1000).toISOString(),
+          },
+        },
+      ],
+    });
+    const sumComp3 = summarizeInbox(sweepComp3.inbox, { nowMs: now + 46 * 60 * 1000 });
+    assert.equal(sumComp3.unreadCounts.P2, 1, 'Growing compactions on same worker must stay deduplicated as 1 unread P2');
+    assert.ok(sumComp3.items.find((x) => x.kind === 'worker_compaction')?.title.includes('压缩已达 4 次'));
+
+    const sweepAfterArchive = evaluateSentinelSweep({
+      dataDir,
+      wsReal: ws,
+      nowMs: now + 47 * 60 * 1000,
+      activeSessions: [],
+    });
+    assert.equal(
+      summarizeInbox(sweepAfterArchive.inbox, { nowMs: now + 47 * 60 * 1000 }).unreadCounts.P2,
+      0,
+      'Archived worker P2 compaction item must auto-resolve'
+    );
+
+    // v1.11.0: Stale inFlight flag auto-releases after 90s when controller transcript is also idle (server restart recovery)
+    recordControllerFocus(dataDir, ws, { inFlight: true, lastUserInputAt: now, lastTurnEndAt: 0, nowMs: now });
+    const restartRecoveredGate = evaluateFocusGate(loadWorkspaceInbox(dataDir, ws).focus, {
+      nowMs: now + 200 * 1000,
+      focusCooldownSec: 180,
+      controllerLastUpdatedAt: new Date(now + 5 * 1000).toISOString(),
+    });
+    assert.equal(restartRecoveredGate.mode, 'idle');
+
     // v1.7.1: Schema v1 -> v2 migration drops pre-v2 false-positive sentinel worker_error & coordinator relics
     const wsLegacy = join(sb.dir, 'ws-legacy');
     mkdirSync(wsLegacy, { recursive: true });

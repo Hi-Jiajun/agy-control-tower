@@ -175,9 +175,18 @@ export function renderSessions(ctx, snap) {
   }
 
   const archived = snap.parsed?.archivedSessions || [];
-  $('archived-count-badge').textContent = String(archived.length);
+  const archivedTotal = Number(snap.parsed?.archivedTotal ?? archived.length);
+  $('archived-count-badge').textContent =
+    archivedTotal > archived.length ? `${archived.length}/${archivedTotal}` : String(archivedTotal);
   const archFold = $('archived-fold');
-  if (archFold) archFold.open = archived.length > 0;
+  if (archFold) archFold.open = archivedTotal > 0 && archivedTotal <= 10;
+  const needRollover = archivedTotal > 50;
+  $('archive-rollover-bar')?.classList.toggle('hidden', !needRollover);
+  $('rollover-archive-raw-btn')?.classList.toggle('hidden', !needRollover);
+  if (needRollover && $('archive-rollover-text')) {
+    const kb = Math.max(1, Math.round(Number(snap.contentBytes || 0) / 1024));
+    $('archive-rollover-text').textContent = `已累计 ${archivedTotal} 条归档（台账 ${kb}KB），可保留最近 50 条并将旧记录迁入 SESSION-ARCHIVE.md`;
+  }
   const archBox = $('archived-sessions-list');
   setHtmlIfChanged(
     archBox,
@@ -238,13 +247,50 @@ export function renderQueue(ctx, snap) {
 }
 
 export function renderRaw(ctx, snap) {
-  const { $, state } = ctx;
+  const { $, state, api, showToast } = ctx;
   $('raw-hash-badge').textContent = snap.hash ? snap.hash.slice(0, 10) : '-';
   const tplSrc = snap.settings?.docs?.['templates.md']?.source || 'builtin';
   $('tpl-source-badge').textContent = tplSrc;
+  const needRollover = Number(snap.parsed?.archivedTotal ?? snap.parsed?.archivedSessions?.length ?? 0) > 50;
+  $('rollover-archive-raw-btn')?.classList.toggle('hidden', !needRollover);
+
   if (!state.rawDirty) {
-    $('raw-editor').value = snap.content || '';
-    state.rawBaseHash = snap.hash || '';
+    if (snap.contentOmitted && state.workspace) {
+      if (
+        state.rawFullCache &&
+        state.rawFullCache.workspace === state.workspace &&
+        state.rawFullCache.hash === snap.hash
+      ) {
+        $('raw-editor').value = state.rawFullCache.content;
+        state.rawBaseHash = snap.hash || '';
+      } else if (state.tab === 'raw' && state.rawLoadingHash !== snap.hash) {
+        const targetWs = state.workspace;
+        const targetHash = snap.hash;
+        state.rawLoadingHash = targetHash;
+        $('raw-editor').placeholder = '正在按需加载大体积 SESSION-REGISTRY.md 原文...';
+        api(`/api/registry/raw?workspace=${encodeURIComponent(targetWs)}`)
+          .then((res) => {
+            state.rawFullCache = {
+              workspace: targetWs,
+              hash: res.hash || targetHash,
+              content: res.content || '',
+            };
+            if (state.workspace === targetWs && !state.rawDirty) {
+              $('raw-editor').value = res.content || '';
+              state.rawBaseHash = res.hash || targetHash;
+            }
+          })
+          .catch((err) => {
+            if (state.workspace === targetWs) showToast(err.message, true);
+          })
+          .finally(() => {
+            if (state.rawLoadingHash === targetHash) state.rawLoadingHash = '';
+          });
+      }
+    } else {
+      $('raw-editor').value = snap.content || '';
+      state.rawBaseHash = snap.hash || '';
+    }
   } else if (snap.hash && state.rawBaseHash && snap.hash !== state.rawBaseHash) {
     $('conflict-banner')?.classList.remove('hidden');
   }
@@ -549,9 +595,46 @@ export function bindSessionsAndQueueEvents(ctx) {
   $('reset-raw-btn').addEventListener('click', () => {
     state.rawDirty = false;
     state.rawBaseHash = state.snap?.hash || '';
-    $('raw-editor').value = state.snap?.content || '';
+    if (
+      state.snap?.contentOmitted &&
+      state.rawFullCache?.workspace === state.workspace &&
+      state.rawFullCache?.hash === state.snap?.hash
+    ) {
+      $('raw-editor').value = state.rawFullCache.content;
+    } else {
+      $('raw-editor').value = state.snap?.content || '';
+      if (state.snap?.contentOmitted) renderRaw(ctx, state.snap);
+    }
     $('conflict-banner').classList.add('hidden');
   });
+
+  const handleRollover = (btn) => {
+    if (!btn || !state.workspace || !state.snap?.registryExists) return;
+    ctx.confirmInline(btn, '确认滚动瘦身?', async () => {
+      try {
+        const res = await api('/api/registry/rollover-archive', {
+          method: 'POST',
+          body: {
+            workspace: state.workspace,
+            relPath: state.snap.registryRelPath,
+            expectedHash: state.snap.hash,
+            keepCount: 50,
+          },
+        });
+        state.rawFullCache = null;
+        render(res.snapshot);
+        showToast(
+          res.rolledCount > 0
+            ? `已将 ${res.rolledCount} 条旧归档迁入 ${res.archiveRelPath}（保留最近 ${res.keptCount} 条）`
+            : '当前归档未超过 50 条，无需滚动'
+        );
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  };
+  $('rollover-archive-btn')?.addEventListener('click', () => handleRollover($('rollover-archive-btn')));
+  $('rollover-archive-raw-btn')?.addEventListener('click', () => handleRollover($('rollover-archive-raw-btn')));
 
   $('reload-latest-btn').addEventListener('click', () => {
     const reloadBtn = $('reload-latest-btn');

@@ -1,0 +1,73 @@
+{
+  "id": "INC-017",
+  "title": "Compound Section 3 DONE status skips duplicate Stop wakeups and 2x compaction threshold emits stepped milestone reminder once",
+  "incidentDate": "2026-12-01",
+  "category": "lifecycle_and_aging",
+  "description": "Verifies compound worker statuses like INSTALLED_ON_W48_AND_RECEIPT_WRITTEN(...) normalize to DONE so Stop does not re-queue completed workers, and verifies a controller at 10 compactions (2x threshold) receives the stepped 2x handover reminder once and stays silent on turn+1.",
+  "kind": "hook",
+  "setup": {
+    "registryRelPath": ".agents/SESSION-REGISTRY.md",
+    "registryMarkdown": "# 台账\n## 一、当前独占资源租约\n| 字段 | 当前值 |\n| --- | --- |\n| **锁状态** | `UNLOCKED` |\n## 二、常驻主交流总控会话\n- **当前现役总控会话**：`${CTRL_ID}`（状态：`ONLINE`）\n## 三、活跃 / 挂起专职会话台账\n| 会话链接与 ID | 任务编号 / 主题 | 模型与工具 | 资源锁状态 | 当前状态 | 工作目录与日志回查路径 |\n| --- | --- | --- | --- | --- | --- |\n| [`${WORKER_A}`](conversation://${WORKER_A}) | 跨仓装机回执 | Gemini 4 Neon (XHigh) | UNLOCKED | **INSTALLED_ON_W48_AND_RECEIPT_WRITTEN**（已装机 0 crash） | - |\n",
+    "transcripts": {
+      "${WORKER_A}": [
+        { "step_index": 0, "type": "USER_INPUT", "content": "装机验证" },
+        { "step_index": 12, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "status": "DONE" }
+      ],
+      "${CTRL_ID}": [
+        { "step_index": 0, "type": "USER_INPUT", "content": "第 13 任总控" },
+        { "step_index": 1, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 5, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 9, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 13, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 17, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 21, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 25, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 29, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 33, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 37, "type": "CHECKPOINT", "status": "DONE" },
+        { "step_index": 38, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "status": "DONE" }
+      ]
+    }
+  },
+  "action": {
+    "calls": [
+      {
+        "eventName": "Stop",
+        "payload": {
+          "conversationId": "${WORKER_A}",
+          "workspacePaths": ["${WORKSPACE}"],
+          "terminationReason": "NO_TOOL_CALL",
+          "fullyIdle": true
+        },
+        "expect": {
+          "notFlightEvent": "stop_receipt_queued_inbox"
+        }
+      },
+      {
+        "eventName": "PreInvocation",
+        "payload": {
+          "conversationId": "${CTRL_ID}",
+          "workspacePaths": ["${WORKSPACE}"],
+          "lastUserInput": "继续核查下一波次",
+          "invocationNum": 2
+        },
+        "expect": {
+          "contains": ["已达 2 倍换届阈值"],
+          "flightEvent": "handover_warned"
+        }
+      },
+      {
+        "eventName": "PreInvocation",
+        "payload": {
+          "conversationId": "${CTRL_ID}",
+          "workspacePaths": ["${WORKSPACE}"],
+          "lastUserInput": "好的继续",
+          "invocationNum": 3
+        },
+        "expect": {
+          "notContains": ["[control-tower 换届提醒]"]
+        }
+      }
+    ]
+  }
+}

@@ -5,6 +5,23 @@ All notable changes to `control-tower` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-01
+
+### Added
+- **长周期大台账第 4 节归档冷热滚动与快照按需瘦身**：
+  - `plugin/lib/registry.mjs` 新增 `rolloverArchivedSessions()` 与 `normalizeStatusHead()`，并在 Sidecar 新增 `POST /api/registry/rollover-archive` 与 `GET /api/registry/raw`：当第 4 节归档超过 50 条时，支持在看板「执行面 -> 近期已归档里程碑」或「台账」页一键将旧归档无损迁入同目录（或 `plugin_data` 托管目录）`SESSION-ARCHIVE.md`，同时将单台账保存上限提升至 `2MB`。
+  - `GET /api/snapshot` 默认仅内联最近 30 条归档索引（附 `archivedTotal` 总数），对超过 `128KB` 的大体积 `SESSION-REGISTRY.md` 自动省略内联 `content` 并改为切入「台账」编辑器时按需拉取，消除百 KB 级长周期项目快照的重复序列化开销。
+- **高压缩总控阶梯式换届提醒与 `research/` 路线图发现**：
+  - `plugin/scripts/ct-hook.mjs` 将现役总控压缩阈值提醒升级为按 `1x / 2x / 3x` 阈值整数倍触发的阶梯单次提醒（中间步静默不刷屏，点击忽略后永久静默）；`plugin/lib/roadmap.mjs` 扩展自动发现 `research/ROADMAP.md` 与 `research/roadmap.json`，并对仅有 L1 的半初始化状态给出明确徽章提示。
+
+### Fixed
+- **根治哨兵收件箱 `worker_compaction` 同会话重复刷屏与结项不自愈**：
+  - `plugin/lib/inbox.mjs` 将专职会话压缩提醒去重键收敛为按会话唯一（`sentinel:comp:<shortId>`），原地更新最新压缩次数；并在子会话结项、移出活跃表或完成超过静默期后自动将未读 `worker_compaction` 与已归档阶段回执消解为已读。
+- **修复 `"UNLOCKED"` 空闲锁误判、带括号备注的总控模型提取与重启悬挂 `inFlight` 锁自愈**：
+  - `plugin/sidecars/tower/ui-logic.mjs` 扩充 `isLeaseIdle()` 识别 `UNLOCKED` / `FREE` / `未锁定` / `已释放`，增强 `canonicalizePresetModel()` 自动从附带中文括号备注的第 2 节 `常驻模型配置` 中提取合法预设模型；`evaluateFocusGate()` 在宿主重启中断回合且总控日志静止超过 90 秒后自动释放悬挂的 `inFlight` 锁。
+- **抑制 `state.json` 膨胀并钉住现役总控大体积日志缓存**：
+  - `plugin/lib/transcript.mjs` 分离 `controllers` / `workers` / `transcriptCache` 容量上限并清理过期 `pendingSilentDone` 标记，在 `transcriptCache` 淘汰时优先钉住活跃总控与 `>= 2MB` 大日志偏移，避免被大量短期子代理挤出引发慢钩子。
+
 ## [1.10.0] - 2026-11-28
 
 ### Security

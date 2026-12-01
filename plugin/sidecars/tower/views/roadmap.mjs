@@ -65,7 +65,10 @@ export function renderRoadmap(ctx, snap) {
     $('rm-overlap-text').textContent = bannerAlerts.join(' | ');
   }
 
-  $('rm-nodes-badge').textContent = `${graph.counts.done}/${graph.counts.total} | 就绪 ${graph.counts.ready}`;
+  $('rm-nodes-badge').textContent =
+    snap.roadmap.l2Exists === false && graph.counts.total === 0
+      ? '仅 L1 北极星 (待建分支)'
+      : `${graph.counts.done}/${graph.counts.total} | 就绪 ${graph.counts.ready}`;
   const nodesBox = $('rm-nodes-list');
   if (graph.nodes.length === 0) {
     setHtmlIfChanged(nodesBox, '<p class="empty-inline">暂无分支工作包，点击右上角「+ 新增分支」开始渐进式细化。</p>');

@@ -357,4 +357,22 @@ test('ui-logic (v1.10.0): workspace short label, pane chrome skeleton/unbound/co
   assert.ok(inheritHtml.includes('继承全局 (Gemini 4 Neon (XHigh))'));
   assert.ok(inheritHtml.includes('custom-corp-v4'));
   assert.ok(inheritHtml.includes('value="__custom__"'));
+
+  // v1.11.0: UNLOCKED lease recognition & annotated controller model extraction
+  assert.equal(isLeaseIdle('UNLOCKED'), true);
+  assert.equal(isLeaseIdle('FREE'), true);
+  assert.equal(isLeaseIdle('LOCKED（独占占用中）'), false);
+  assert.equal(
+    canonicalizePresetModel('Gemini 4 Neon (XHigh)（v1.10.0 规范已重读同步）'),
+    'Gemini 4 Neon (XHigh)'
+  );
+  assert.equal(
+    canonicalizePresetModel('Orchestrator (Neon Extra High)（第 5 任常驻主交流总控）'),
+    'Orchestrator (Neon Extra High)'
+  );
+  assert.equal(
+    canonicalizePresetModel('第 13 任沿用纯 Gemini 4 分层路由（本总控会话运行于 Gemini 4 Neon (XHigh)）'),
+    'Gemini 4 Neon (XHigh)'
+  );
+  assert.equal(canonicalizePresetModel('custom-corp-v4'), 'custom-corp-v4');
 });

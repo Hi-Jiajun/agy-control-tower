@@ -8,7 +8,9 @@ import {
   extractTemplates,
   extractTemplatesFromMarkdown,
   isActiveController,
+  normalizeStatusHead,
   parseRegistry,
+  rolloverArchivedSessions,
   updateControllerSection,
   updateLeaseSection,
   upsertActiveSessionRow,
@@ -140,4 +142,31 @@ test('registry parses and mutates Sections 1..5 cleanly while sanitizing markdow
     paths: '-',
   });
   assert.equal(parseRegistry(md).activeSessions.length, 2);
+
+  // v1.11.0: Compound status head normalization & Section 4 archive rollover
+  assert.equal(normalizeStatusHead('STANDBY（0 次压缩可续接）'), 'STANDBY');
+  assert.equal(normalizeStatusHead('DONE（已完成验收）'), 'DONE');
+  assert.equal(normalizeStatusHead('**INSTALLED_ON_W48_AND_RECEIPT_WRITTEN**（0 crash）'), 'DONE');
+
+  for (let i = 1; i <= 60; i += 1) {
+    const cid = makeConvId('d', '1', '4', '8', 'a').slice(0, -2) + String(i).padStart(2, '0');
+    md = upsertActiveSessionRow(md, {
+      conversationId: cid,
+      topic: `M-${i}`,
+      modelTool: 'Neon',
+      lockStatus: 'UNLOCKED',
+      status: 'ACTIVE',
+      paths: '-',
+    });
+    md = archiveActiveSession(md, { conversationId: cid, milestone: `里程碑 ${i}`, summary: `产出 ${i}` });
+  }
+  assert.ok(parseRegistry(md).archivedTotal >= 61);
+  const roll1 = rolloverArchivedSessions(md, '', { keepCount: 10 });
+  assert.ok(roll1.rolledCount >= 51);
+  assert.equal(roll1.keptCount, 10);
+  assert.equal(parseRegistry(roll1.nextRegistryMd).archivedTotal, 10);
+  assert.ok(roll1.nextArchiveMd.includes('SESSION-ARCHIVE'));
+  assert.ok(roll1.nextArchiveMd.includes('里程碑 1'));
+  const roll2 = rolloverArchivedSessions(roll1.nextRegistryMd, roll1.nextArchiveMd, { keepCount: 10 });
+  assert.equal(roll2.rolledCount, 0);
 });

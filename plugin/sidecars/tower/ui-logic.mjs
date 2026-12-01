@@ -78,7 +78,7 @@ export function computePaneChromeState({
 
 export function isLeaseIdle(lockStatus, leaseEnabled = true) {
   if (!leaseEnabled) return true;
-  return /IDLE|空闲|无独占/i.test(String(lockStatus || ''));
+  return /\bIDLE\b|\bUNLOCKED\b|\bFREE\b|空闲|无独占|未锁定|已释放/i.test(String(lockStatus || ''));
 }
 
 export function computeOverviewRestraint({
@@ -368,16 +368,49 @@ const CLI_ID_TO_PRESET = new Map([
   ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
 ]);
 
+const ALL_PRESET_VALUES_SORTED = MODEL_SELECT_GROUPS.flatMap((g) => g.options.map((o) => o.value)).sort(
+  (a, b) => b.length - a.length
+);
+
+const ALL_CLI_IDS_SORTED = [...CLI_ID_TO_PRESET.entries()].sort((a, b) => b[0].length - a[0].length);
+
 export function canonicalizePresetModel(rawVal) {
   const clean = String(rawVal ?? '').replace(/^`+|`+$/g, '').trim();
   if (!clean) return '';
-  const lower = clean.toLowerCase();
-  if (CLI_ID_TO_PRESET.has(lower)) return CLI_ID_TO_PRESET.get(lower);
-  for (const grp of MODEL_SELECT_GROUPS) {
-    for (const opt of grp.options) {
-      if (opt.value.toLowerCase() === lower) return opt.value;
+  const matchSingle = (cand) => {
+    const lower = cand.toLowerCase();
+    if (CLI_ID_TO_PRESET.has(lower)) return CLI_ID_TO_PRESET.get(lower);
+    for (const val of ALL_PRESET_VALUES_SORTED) {
+      if (val.toLowerCase() === lower) return val;
+    }
+    return '';
+  };
+  const exact = matchSingle(clean);
+  if (exact) return exact;
+
+  // Strip trailing full-width parenthetical notes (e.g. "Gemini 4 Neon (XHigh)（第 5 任...）")
+  const beforeFullWidthParen = clean.replace(/\s*（[\s\S]*$/, '').trim();
+  if (beforeFullWidthParen && beforeFullWidthParen !== clean) {
+    const hitBefore = matchSingle(beforeFullWidthParen);
+    if (hitBefore) return hitBefore;
+  }
+
+  // If string contains Chinese annotations/prose, extract embedded active controller model preset
+  if (/[\u4e00-\u9fff；，]/.test(clean)) {
+    const runningOnMatch = clean.match(/运行于\s*([A-Za-z0-9 ()_-]+)/);
+    if (runningOnMatch) {
+      const hitRun = matchSingle(runningOnMatch[1].trim());
+      if (hitRun) return hitRun;
+    }
+    const lowerClean = clean.toLowerCase();
+    for (const val of ALL_PRESET_VALUES_SORTED) {
+      if (lowerClean.includes(val.toLowerCase())) return val;
+    }
+    for (const [cliId, presetVal] of ALL_CLI_IDS_SORTED) {
+      if (lowerClean.includes(cliId)) return presetVal;
     }
   }
+
   return clean;
 }
 

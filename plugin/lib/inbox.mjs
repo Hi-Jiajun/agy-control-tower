@@ -6,6 +6,7 @@ import {
   readJsonSafe,
   withFileLockSync,
 } from './paths.mjs';
+import { normalizeStatusHead } from './registry.mjs';
 
 export const INBOX_SCHEMA_VERSION = 2;
 export const INBOX_MAX_ITEMS = 50;
@@ -192,15 +193,25 @@ export function clearDeferredReceipt(dataDir, wsReal) {
   });
 }
 
-export function evaluateFocusGate(focus, { nowMs = Date.now(), focusCooldownSec = DEFAULT_FOCUS_COOLDOWN_SEC } = {}) {
+export function evaluateFocusGate(
+  focus,
+  {
+    nowMs = Date.now(),
+    focusCooldownSec = DEFAULT_FOCUS_COOLDOWN_SEC,
+    controllerLastUpdatedAt = '',
+  } = {}
+) {
   const f = focus && typeof focus === 'object' ? focus : {};
   const cooldownMs = Math.max(30, Number(focusCooldownSec) || DEFAULT_FOCUS_COOLDOWN_SEC) * 1000;
   const lastActivity = Math.max(Number(f.lastUserInputAt || 0), Number(f.lastTurnEndAt || 0));
   const elapsedMs = lastActivity > 0 ? Math.max(0, nowMs - lastActivity) : Infinity;
 
-  // Guard against stale inFlight flag if controller crashed or never triggered Stop
+  // Guard against stale inFlight flag if controller crashed or server restarted mid-turn
   const staleFlightMs = Math.max(cooldownMs, 5 * 60 * 1000);
-  const isInFlight = Boolean(f.inFlight) && elapsedMs < staleFlightMs;
+  const ctrlUpdMs = controllerLastUpdatedAt ? Date.parse(controllerLastUpdatedAt) || 0 : 0;
+  const ctrlIdleAfterRestart =
+    ctrlUpdMs > 0 && elapsedMs > 90 * 1000 && Math.max(0, nowMs - ctrlUpdMs) > 90 * 1000;
+  const isInFlight = Boolean(f.inFlight) && elapsedMs < staleFlightMs && !ctrlIdleAfterRestart;
   let mode = 'idle';
   if (isInFlight) {
     mode = 'in_flight';
@@ -429,6 +440,7 @@ export function summarizeInbox(
     focusCooldownSec = DEFAULT_FOCUS_COOLDOWN_SEC,
     activeControllerId = '',
     handoverIgnored = false,
+    controllerLastUpdatedAt = '',
   } = {}
 ) {
   const norm = normalizeInbox(inbox);
@@ -447,7 +459,7 @@ export function summarizeInbox(
     return b.updatedAt - a.updatedAt;
   });
 
-  const gate = evaluateFocusGate(norm.focus, { nowMs, focusCooldownSec });
+  const gate = evaluateFocusGate(norm.focus, { nowMs, focusCooldownSec, controllerLastUpdatedAt });
   return {
     focus: {
       ...norm.focus,
@@ -511,12 +523,14 @@ export function evaluateSentinelSweep({
   const erroredConvIds = [];
   const stuckConvIds = [];
   const topLevelActiveConvIds = [];
+  const enrolledTopLevelIds = [];
+  const liveCompactionConvIds = [];
 
   const inspectTarget = ({ surface, id, label, status, telemetry }) => {
     if (!telemetry || !telemetry.exists) return;
     if (ctrlId && id && sameConvIdPrefix(id, ctrlId)) return;
     const shortId = id ? id.slice(0, 8) : label;
-    const upperSt = String(status || '').toUpperCase();
+    const upperSt = normalizeStatusHead(status || '');
     const lastUpdMs = telemetry.lastUpdatedAt ? Date.parse(telemetry.lastUpdatedAt) : 0;
     const idleMs = lastUpdMs > 0 ? Math.max(0, nowMs - lastUpdMs) : 0;
     const isExplicitErrorStatus = String(telemetry.lastStatus || '').toUpperCase() === 'ERROR';
@@ -559,9 +573,20 @@ export function evaluateSentinelSweep({
       });
     }
 
-    if ((telemetry.compactions || 0) >= compThresh) {
+    const isDoneSubagent =
+      surface === 'subagent' &&
+      String(telemetry.lastStatus || '').toUpperCase() === 'DONE' &&
+      lastUpdMs > 0 &&
+      idleMs >= 10 * 60 * 1000;
+    const isLiveForCompaction =
+      upperSt !== 'DONE' && upperSt !== 'ARCHIVED' && !isDoneSubagent;
+    if (isLiveForCompaction && id) {
+      liveCompactionConvIds.push(id);
+    }
+
+    if (isLiveForCompaction && (telemetry.compactions || 0) >= compThresh) {
       detected.push({
-        dedupKey: `sentinel:comp:${shortId}:${telemetry.compactions}`,
+        dedupKey: `sentinel:comp:${shortId}`,
         priority: 'P2',
         kind: 'worker_compaction',
         source: 'sentinel',
@@ -591,8 +616,11 @@ export function evaluateSentinelSweep({
   };
 
   for (const s of activeSessions || []) {
-    if (s.conversationId && String(s.status || 'ACTIVE').toUpperCase() === 'ACTIVE') {
-      topLevelActiveConvIds.push(s.conversationId);
+    if (s.conversationId) {
+      enrolledTopLevelIds.push(s.conversationId);
+      if (normalizeStatusHead(s.status || 'ACTIVE') === 'ACTIVE') {
+        topLevelActiveConvIds.push(s.conversationId);
+      }
     }
     inspectTarget({
       surface: 'topLevel',
@@ -652,8 +680,20 @@ export function evaluateSentinelSweep({
   if (dataDir && wsReal && (hadChanges || inbox.items.length > 0 || existsSync(inboxPath))) {
     inbox = withInboxLock(dataDir, wsReal, () => {
       const latest = loadWorkspaceInbox(dataDir, wsReal);
-      for (const it of latest.items) {
-        if (!it || it.acked || it.source !== 'sentinel') continue;
+      const seenCompByConv = new Set();
+      for (let idx = latest.items.length - 1; idx >= 0; idx -= 1) {
+        const it = latest.items[idx];
+        if (!it || it.acked) continue;
+        if (it.source === 'hook' && (it.kind === 'batch_done' || it.kind === 'worker_done')) {
+          const stillEnrolled =
+            it.convId && enrolledTopLevelIds.some((cid) => sameConvIdPrefix(cid, it.convId));
+          if (!stillEnrolled) {
+            it.acked = true;
+            it.updatedAt = nowMs;
+          }
+          continue;
+        }
+        if (it.source !== 'sentinel') continue;
         if (String(it.title || '').startsWith('[swarm] coordinator ')) {
           it.acked = true;
           it.updatedAt = nowMs;
@@ -677,6 +717,16 @@ export function evaluateSentinelSweep({
           if (!stillStuck) {
             it.acked = true;
             it.updatedAt = nowMs;
+          }
+        } else if (it.kind === 'worker_compaction') {
+          const stillLive =
+            it.convId && liveCompactionConvIds.some((cid) => sameConvIdPrefix(cid, it.convId));
+          const compKey = (it.convId || it.dedupKey || '').slice(0, 8).toLowerCase();
+          if (!stillLive || (compKey && seenCompByConv.has(compKey))) {
+            it.acked = true;
+            it.updatedAt = nowMs;
+          } else if (compKey) {
+            seenCompByConv.add(compKey);
           }
         } else if (it.kind === 'worker_done_unarchived') {
           const stillActiveTop =

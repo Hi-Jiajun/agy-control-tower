@@ -3,7 +3,7 @@
 **[简体中文](README.md) | [English](README.en.md)**
 
 [![CI](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml/badge.svg)](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.10.0-0ea5e9)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.11.0-0ea5e9)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-339933)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-8b5cf6)](plugin/plugin.json)

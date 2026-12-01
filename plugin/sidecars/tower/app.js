@@ -54,6 +54,8 @@ const state = {
   pendingSilentRefresh: false,
   rawDirty: false,
   rawBaseHash: '',
+  rawFullCache: null,
+  rawLoadingHash: '',
   rmL1Dirty: false,
   rmL1BaseHash: '',
   globalDocDirty: false,
@@ -399,6 +401,8 @@ function renderWorkspaces(snap) {
 function resetTransientForms() {
   state.rawDirty = false;
   state.rawBaseHash = '';
+  state.rawFullCache = null;
+  state.rawLoadingHash = '';
   state.rmL1Dirty = false;
   state.rmL1BaseHash = '';
   state.globalDocDirty = false;
@@ -497,6 +501,12 @@ function switchTab(tab) {
   });
   if (state.snap && state.dirtyTabs.has(tab)) {
     flushTabRender(tab, state.snap);
+  } else if (
+    tab === 'raw' &&
+    state.snap?.contentOmitted &&
+    state.rawFullCache?.hash !== state.snap?.hash
+  ) {
+    renderRaw(ctx, state.snap);
   }
   const vis = computeTabVisibility({
     tab,
@@ -680,7 +690,7 @@ function render(snap) {
     state.workspace = snap.workspace;
   }
   state.snap = snap;
-  $('version-badge').textContent = `v${snap.plugin?.version || '1.10.0'}`;
+  $('version-badge').textContent = `v${snap.plugin?.version || '1.11.0'}`;
   syncModelPickerSelects(snap.settings?.global?.customAllowedModels || []);
   applyMotionSetting(snap);
   renderWorkspaces(snap);

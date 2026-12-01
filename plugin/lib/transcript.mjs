@@ -22,7 +22,13 @@ const HEAD_BYTES = 32 * 1024;
 const TAIL_BYTES = 64 * 1024;
 const SWARM_BOARD_TAIL_BYTES = 32 * 1024;
 const CHUNK_BYTES = 64 * 1024;
-const STATE_MAX_ENTRIES = 200;
+const CONTROLLERS_MAX_ENTRIES = 48;
+const WORKERS_MAX_ENTRIES = 96;
+const TRANSCRIPT_CACHE_MAX_ENTRIES = 200;
+const MAX_PINNED_TRANSCRIPTS = 16;
+const LARGE_TRANSCRIPT_PIN_BYTES = 2 * 1024 * 1024;
+const WORKER_STALE_TTL_MS = 14 * 24 * 3600 * 1000;
+const PENDING_DONE_TTL_MS = 24 * 3600 * 1000;
 const ATTENTION_MAX_ENTRIES = 20;
 const COMPACTION_ACC_VERSION = 2;
 
@@ -1004,12 +1010,66 @@ export function extractFirstUserPromptRaw(tp, maxChars = 4000) {
   }
 }
 
-function pruneMapLru(obj, maxEntries = STATE_MAX_ENTRIES) {
+function pruneMapLru(obj, maxEntries = CONTROLLERS_MAX_ENTRIES) {
   if (!obj || typeof obj !== 'object') return {};
   const entries = Object.entries(obj);
   if (entries.length <= maxEntries) return obj;
   entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
   return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
+function pruneWorkersLru(obj, nowMs = Date.now(), maxEntries = WORKERS_MAX_ENTRIES) {
+  if (!obj || typeof obj !== 'object') return {};
+  const kept = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (!v || typeof v !== 'object') continue;
+    const upd = Number(v.updatedAt || 0) || 0;
+    if (upd > 0 && nowMs - upd > WORKER_STALE_TTL_MS) continue;
+    const nextVal =
+      v.pendingSilentDone && upd > 0 && nowMs - upd > PENDING_DONE_TTL_MS
+        ? { ...v, pendingSilentDone: false }
+        : v;
+    kept.push([k, nextVal]);
+  }
+  if (kept.length > maxEntries) {
+    kept.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+    return Object.fromEntries(kept.slice(0, maxEntries));
+  }
+  return Object.fromEntries(kept);
+}
+
+function pruneTranscriptCacheWithPins(
+  cacheObj,
+  controllersObj,
+  maxEntries = TRANSCRIPT_CACHE_MAX_ENTRIES
+) {
+  if (!cacheObj || typeof cacheObj !== 'object') return {};
+  const entries = Object.entries(cacheObj);
+  if (entries.length <= maxEntries) return cacheObj;
+
+  const recentCtrlIds = Object.entries(controllersObj && typeof controllersObj === 'object' ? controllersObj : {})
+    .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+    .slice(0, MAX_PINNED_TRANSCRIPTS)
+    .map(([id]) => String(id || '').toLowerCase())
+    .filter((id) => id.length >= 8);
+
+  const pinned = [];
+  const regular = [];
+  for (const [pathKey, val] of entries) {
+    const lowerKey = pathKey.toLowerCase();
+    const isCtrlMatch = recentCtrlIds.some(
+      (cid) => lowerKey.includes(`/brain/${cid}`) || lowerKey.includes(`\\brain\\${cid}`)
+    );
+    const isLarge = Number(val?.size || 0) >= LARGE_TRANSCRIPT_PIN_BYTES;
+    if ((isCtrlMatch || isLarge) && pinned.length < MAX_PINNED_TRANSCRIPTS) {
+      pinned.push([pathKey, val]);
+    } else {
+      regular.push([pathKey, val]);
+    }
+  }
+  regular.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+  const remainBudget = Math.max(0, maxEntries - pinned.length);
+  return Object.fromEntries([...pinned, ...regular.slice(0, remainBudget)]);
 }
 
 function pruneAttentionList(list, maxEntries = ATTENTION_MAX_ENTRIES) {
@@ -1065,14 +1125,19 @@ export function savePluginState(dataDir, state) {
     const age = Math.max(0, nowMs - (Number(x.updatedAt || 0) || 0));
     return age <= 24 * 3600 * 1000;
   });
+  const prunedControllers = pruneMapLru(state?.controllers, CONTROLLERS_MAX_ENTRIES);
   const normalized = {
-    controllers: pruneMapLru(state?.controllers, STATE_MAX_ENTRIES),
-    workers: pruneMapLru(state?.workers, STATE_MAX_ENTRIES),
+    controllers: prunedControllers,
+    workers: pruneWorkersLru(state?.workers, nowMs, WORKERS_MAX_ENTRIES),
     pendingAttention: prunedAtt,
     pendingSuccessors: prunePendingSuccessors(state?.pendingSuccessors, nowMs),
-    transcriptCache: pruneMapLru(state?.transcriptCache, STATE_MAX_ENTRIES),
+    transcriptCache: pruneTranscriptCacheWithPins(
+      state?.transcriptCache,
+      prunedControllers,
+      TRANSCRIPT_CACHE_MAX_ENTRIES
+    ),
   };
-  atomicWriteText(join(dataDir, 'state.json'), `${JSON.stringify(normalized, null, 2)}\n`);
+  atomicWriteText(join(dataDir, 'state.json'), `${JSON.stringify(normalized)}\n`);
   return normalized;
 }
 

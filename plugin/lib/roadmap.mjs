@@ -386,6 +386,24 @@ export function resolveRoadmapPaths(wsReal, { dataDir = '', storageMode = 'works
       l2Abs: join(dir, 'roadmap.json'),
     };
   }
+  if (storageMode === 'research') {
+    const wsCanon = existsSync(wsReal) ? realpathSync(wsReal) : resolve(wsReal);
+    const l1Abs = assertSafeTargetWithinRoot(wsCanon, join(wsCanon, 'research', 'ROADMAP.md'), {
+      allowMissing: true,
+      rootLabel: 'workspace',
+    });
+    const l2Abs = assertSafeTargetWithinRoot(wsCanon, join(wsCanon, 'research', 'roadmap.json'), {
+      allowMissing: true,
+      rootLabel: 'workspace',
+    });
+    return {
+      isManaged: false,
+      l1Rel: 'research/ROADMAP.md',
+      l2Rel: 'research/roadmap.json',
+      l1Abs,
+      l2Abs,
+    };
+  }
   const wsCanon = existsSync(wsReal) ? realpathSync(wsReal) : resolve(wsReal);
   const l1Abs = assertSafeTargetWithinRoot(wsCanon, join(wsCanon, '.agents', 'ROADMAP.md'), {
     allowMissing: true,
@@ -417,7 +435,9 @@ function withRoadmapLock(wsReal, dataDir, fn) {
 export function findExistingRoadmap(wsReal, { dataDir = '', workspaceSettings = null } = {}) {
   if (!wsReal) return null;
   const preferManaged = workspaceSettings?.registryMode === 'plugin_data';
-  const order = preferManaged ? ['plugin_data', 'workspace'] : ['workspace', 'plugin_data'];
+  const order = preferManaged
+    ? ['plugin_data', 'workspace', 'research']
+    : ['workspace', 'research', 'plugin_data'];
 
   for (const mode of order) {
     if (mode === 'plugin_data' && !dataDir) continue;
@@ -493,6 +513,7 @@ export function loadWorkspaceRoadmap(
   if (!found) {
     return {
       exists: false,
+      l2Exists: false,
       isManaged: false,
       l1Rel: '',
       l2Rel: '',
@@ -531,6 +552,7 @@ export function loadWorkspaceRoadmap(
   }
   return {
     exists: true,
+    l2Exists: Boolean(l2RawText),
     isManaged: found.isManaged,
     l1Rel: found.l1Rel,
     l2Rel: found.l2Rel,

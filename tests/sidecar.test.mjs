@@ -677,6 +677,19 @@ if (args.includes('new-conversation')) {
     assert.equal(shortData.unchanged, true);
     assert.equal(shortData.stateSig, fullSnap.data.stateSig);
     assert.ok(shortRawText.length < 240, `Expected tiny unchanged payload (<240B), got ${shortRawText.length}B`);
+
+    // 22) v1.11.0: GET /api/registry/raw & POST /api/registry/rollover-archive
+    const rawFetch = await req('GET', `/api/registry/raw?workspace=${encodeURIComponent(ws)}`);
+    assert.equal(rawFetch.status, 200);
+    assert.equal(rawFetch.data.hash, fullSnap.data.hash);
+    assert.ok(rawFetch.data.content.includes('SESSION-REGISTRY'));
+
+    const rollNoop = await req('POST', '/api/registry/rollover-archive', {
+      workspace: ws,
+      keepCount: 50,
+    });
+    assert.equal(rollNoop.status, 200);
+    assert.equal(rollNoop.data.rolledCount, 0);
   } finally {
     if (server) await server.close();
     for (const k of Object.keys(process.env)) {

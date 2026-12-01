@@ -21,7 +21,7 @@
 | `scripts/cleanup-legacy-skill.sh` | 安全核查与清理旧散装 `$AGY_CONFIG_DIR/skills/control-tower`（消除双重发现） |
 | `scripts/check-legacy-refs.sh` | 源码仓专用只读工具：审计业务工作区残留旧全局路径引用 |
 | `scripts/git-hooks/pre-commit` | 本地提交前合规门禁（调用 `ct-precommit-check.mjs` 与 `agy plugin validate --strict ./plugin`） |
-| `scripts/selftest.sh` & `tests/` | 基于内置 `node:test` 的 31 项模块化单测、16 份脱敏事故回放库（`tests/replays/`）与孤立临时沙箱 E2E 验证套件 |
+| `scripts/selftest.sh` & `tests/` | 基于内置 `node:test` 的 31 项模块化单测、17 份脱敏事故回放库（`tests/replays/`）与孤立临时沙箱 E2E 验证套件 |
 
 ## 开发态与运行态严格隔离（核心红线）
 

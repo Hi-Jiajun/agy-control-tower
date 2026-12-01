@@ -19,7 +19,7 @@
           <span id="reg-rel-badge" class="badge badge-muted hidden"></span>
         </div>
         <div class="header-tools">
-          <span id="version-badge" class="version-chip">v1.10.0</span>
+          <span id="version-badge" class="version-chip">v1.11.0</span>
           <button id="poll-toggle-btn" type="button" class="pill-btn" title="切换实时自动监测">实时监测</button>
           <button type="button" id="global-ws-btn" class="chip-btn" title="查看跨工作区全局总览与阻塞汇总">
             <svg class="icon sm" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -424,6 +424,10 @@
             <span>近期已归档里程碑</span>
             <span id="archived-count-badge" class="badge badge-muted">0</span>
           </summary>
+          <div id="archive-rollover-bar" class="info-banner hidden">
+            <span id="archive-rollover-text"></span>
+            <button type="button" id="rollover-archive-btn" class="btn btn-ghost btn-xs">滚动瘦身台账</button>
+          </div>
           <div id="archived-sessions-list" class="list-stack fold-content"></div>
         </details>
       </section>
@@ -606,7 +610,10 @@
         <div class="card">
           <div class="card-head">
             <h3>SESSION-REGISTRY.md 源文件</h3>
-            <span id="raw-hash-badge" class="badge badge-muted">-</span>
+            <div class="actions">
+              <button type="button" id="rollover-archive-raw-btn" class="btn btn-ghost btn-xs hidden">滚动历史归档</button>
+              <span id="raw-hash-badge" class="badge badge-muted">-</span>
+            </div>
           </div>
           <textarea id="raw-editor" class="editor" spellcheck="false"></textarea>
           <div class="actions">

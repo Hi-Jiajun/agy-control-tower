@@ -1,7 +1,7 @@
 {
   "name": "control-tower",
   "displayName": "Control Tower",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Universal Chief-of-Staff coordinator for Google Antigravity: hidden-surface-first multi-agent dispatch (Swarm / Subagent / Workflow), zero-token Sentinel & Focus Gate inbox, single-slot resource leases, 3-tier Roadmap DAG, and a native Antigravity real-time SSE Aux Pane.",
   "author": "Hi-Jiajun",
   "homepage": "https://github.com/Hi-Jiajun/agy-control-tower",

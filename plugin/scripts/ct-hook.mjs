@@ -34,6 +34,7 @@ import { loadWorkspaceRoadmap } from '../lib/roadmap.mjs';
 import {
   findActiveWorkerSession,
   isActiveController,
+  normalizeStatusHead,
   parseRegistry,
 } from '../lib/registry.mjs';
 import { resolveEffectiveSettings } from '../lib/settings.mjs';
@@ -286,7 +287,7 @@ function isLegitimateHandoverTakeover({
 }) {
   // 1) Never allow enrolled active top-level workers or hidden Swarm/subagent workers to self-promote
   const enrolledWorker = findActiveWorkerSession(convId, parsedReg);
-  if (enrolledWorker && String(enrolledWorker.status || '').toUpperCase() !== 'DONE') {
+  if (enrolledWorker && normalizeStatusHead(enrolledWorker.status) !== 'DONE') {
     return { allowed: false, reason: 'enrolled_worker' };
   }
   const oldCtrlId = String(parsedReg?.controller?.currentControllerId || '').trim();
@@ -772,7 +773,7 @@ function handleSessionStart(regFound, parsedReg, resolved, dataDir, convId) {
   }
 
   const workerRow = findActiveWorkerSession(convId, parsedReg);
-  if (!workerRow || String(workerRow.status || '').toUpperCase() === 'DONE') {
+  if (!workerRow || normalizeStatusHead(workerRow.status) === 'DONE') {
     process.stdout.write('{}\n');
     return;
   }
@@ -1070,15 +1071,20 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
 
   if (selfInfo) {
     const comps = selfInfo.compactions || 0;
-    const threshold = resolved.effective.controllerCompactionThreshold || 5;
-    const lastWarned = prevCtrlEntry.lastWarnedCompactions || 0;
-    if (!prevCtrlEntry.handoverIgnored && comps >= threshold && Number(lastWarned) < threshold) {
+    const threshold = Math.max(1, Number(resolved.effective.controllerCompactionThreshold || 5));
+    const lastWarned = Number(prevCtrlEntry.lastWarnedCompactions || 0);
+    const milestoneTier = Math.floor(comps / threshold) * threshold;
+    const prevTier = Math.floor(lastWarned / threshold) * threshold;
+    if (!prevCtrlEntry.handoverIgnored && comps >= threshold && milestoneTier > prevTier) {
+      const tierMultiple = Math.floor(comps / threshold);
+      const tierBadge =
+        tierMultiple >= 2 ? `（已达 ${tierMultiple} 倍换届阈值）` : `（>= ${threshold} 次阈值，非强制）`;
       const handoverLearnSuffix =
         autoLearnMode !== 'off'
           ? '换届前请一并自检本任期是否有值得按 /learn 沉淀的可复用经验提案（无则跳过）。'
           : '';
       const warn =
-        `[control-tower 换届提醒] 当前现役总控会话已累计 ${comps} 次上下文自动压缩（>= ${threshold} 次阈值，非强制）。` +
+        `[control-tower 换届提醒] 当前现役总控会话已累计 ${comps} 次上下文自动压缩${tierBadge}。` +
         `请通过 ask_question 询问用户：选择立即换届（同步 ${regFound.absPath}、输出交接卡并可用 agentapi new-conversation 一键拉起新总控接班），` +
         `或选择「本会话忽略不再提醒」（也可在总控看板顶部一键忽略）。${handoverLearnSuffix}`;
       injectSteps.push({ systemMessage: { systemMessage: warn } });
@@ -1088,7 +1094,7 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
         event: 'handover_warned',
         conv: convId,
         message: `Controller compactions ${comps} reached threshold ${threshold}`,
-        detail: { compactions: comps, threshold },
+        detail: { compactions: comps, threshold, tierMultiple },
       });
       ctrlPatch.lastWarnedCompactions = comps;
       ctrlPatch.updatedAt = Date.now();
@@ -1100,7 +1106,10 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
           kind: 'handover',
           source: 'hook',
           convId,
-          title: '现役总控达到换届提醒阈值',
+          title:
+            tierMultiple >= 2
+              ? `现役总控已达 ${tierMultiple} 倍换届阈值 (${comps} 次)`
+              : '现役总控达到换届提醒阈值',
           summary: `总控已累计压缩 ${comps} 次（阈值 ${threshold} 次），可一键接班或忽略`,
         });
       } catch {
@@ -1269,7 +1278,7 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
   }
 
   const workerRow = findActiveWorkerSession(convId, parsedReg);
-  if (!workerRow || String(workerRow.status || '').toUpperCase() === 'DONE') {
+  if (!workerRow || normalizeStatusHead(workerRow.status) === 'DONE') {
     process.stdout.write('{}\n');
     return;
   }
@@ -1333,14 +1342,14 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
   const summary = workerRow.topic || info.goal || convId.slice(0, 8);
   const isLockedWorker =
     resolved.effective.exclusiveLeaseEnabled !== false &&
-    /持|LOCKED/i.test(workerRow.lockStatus || '') &&
-    !/无锁|纯离线|无独占/i.test(workerRow.lockStatus || '');
+    /持|\bLOCKED\b/i.test(workerRow.lockStatus || '') &&
+    !/无锁|纯离线|无独占|\bUNLOCKED\b/i.test(workerRow.lockStatus || '');
 
   const otherActive = (parsedReg.activeSessions || []).filter(
     (s) =>
       s.conversationId &&
       !sameControllerId(s.conversationId, convId) &&
-      String(s.status || '').toUpperCase() === 'ACTIVE'
+      ['ACTIVE', 'WORKING', 'RUNNING'].includes(normalizeStatusHead(s.status))
   );
 
   // Phase 1 locked state update: atomically mark this worker pendingSilentDone and inspect peers

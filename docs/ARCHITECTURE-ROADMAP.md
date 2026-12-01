@@ -88,8 +88,9 @@
 - **全最高思考舒适区路由与 `Swarm` 显式配模**：默认全面采用各自最高思考档位，由新版可自定义 `Orchestrator` 承担 `Swarm` 编码/复合验证 worker 与常规开发主力，单模型专注 `L1` 纯只读扫描与含写盘 `run_workflow`；`ct-miner` 同步输出「新版 Orchestrator vs 纯单模型」实测对比表。
 - **智能双触发 `/learn` 审批闭环**：新增三层 `autoLearnMode` 开关（`smart_proposal` / `milestone_only` / `off`），专职会话只提炼候选且禁改规则/技能，总控在阶段收口、换届与纠偏信号（15 分钟节流）时按原生 `/learn` 契约产出 `learning_proposal.md` 供审批后落盘，并在看板提供一键「发送 `/learn`」按钮。
 
-### 第七阶段（`v1.8.1 ~ v1.10.0` — 当前版本）：宿主网关兼容、实证路由调优、本地纵深安全加固与三端开源就绪
+### 第七阶段（`v1.8.1 ~ v1.11.0` — 当前版本）：宿主网关兼容、实证路由调优、长周期大仓演进与三端开源就绪
 
 - **经典单脚本打包兼容宿主鉴权网关（`v1.8.1`）**：服务端按需编译 `/app.bundle.js` 经典 IIFE 包并附加 `no-store` 防缓存头与 `boot-guard.js` 启动守卫，彻底规避宿主网关对 `<script type="module">` 子模块图的拦截。
 - **全通道 MCP 台账写保护与实证 `L0 / Swarm` 动静分流（`v1.9.0 ~ v1.9.1`）**：`PreToolUse` 扩展拦截 `apply_edits` / `call_mcp_tool`；修复双层 `Orchestrator` 压缩双计；基于 45h 遥测将 `L0` 常驻总控回调为单模型 `Gemini 4 Neon (XHigh)` 消除短对话切层损耗，保留 `Swarm` 与 `L2/L4` 使用 `Orchestrator (Neon Extra High)`。
 - **Antigravity 原生设计系统焕新、质感动效与渲染性能优化、Sidecar 纵深安全加固及三端开源 CI（`v1.10.0`）**：看板信息架构与视觉全面升级为双行磨砂吸顶顶栏（`<= 88px`）+ 单行 6 标签页（`总览 / 执行面 / 路线图 / 队列 / 台账 / 设置`）、双模式初始化引导卡、`IDLE` 静默降噪与 `<details>` 渐进式披露；重构全站 13 处模型字段为带职责分组的原生 `<select>` 并动态同步自定义白名单，引入 GPU `translate3d` 滑动指示条、`stateSig`/`sinceSig` 零载荷静默轮询短路、`dirtyTabs` 惰性渲染与 `setHtmlIfChanged` DOM 记忆化，并支持实装时自动回收旧驻留 Sidecar 进程；升级 `#validOrigin` URL 主机名精确匹配、新增 `#validHost` 防 DNS Rebinding、`Sec-Fetch-Site: cross-site` 拦截及安全响应头；补齐 Windows 个人目录脱敏、无 `agy` 离线严格校验器 `ct-validate-offline.mjs`、中英双语开源文档与三操作系统 GitHub Actions CI。
+- **长周期大台账冷热归档滚动、哨兵信箱自愈与缓存钉住调优（`v1.11.0`）**：基于 9 个真实工作区多日生产遥测，新增第 4 节历史归档一键滚动至 `SESSION-ARCHIVE.md` 与 `>128KB` 大台账快照按需加载；收敛 `worker_compaction` 按会话唯一去重并在结项归档后自动消解；补齐 `UNLOCKED` 空闲锁识别、带括号备注的总控模型预设提取、重启悬挂 `inFlight` 自动释放、阶梯式高压缩换届提醒以及现役总控大日志 `transcriptCache` 钉住防淘汰机制。

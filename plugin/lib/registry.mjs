@@ -5,6 +5,27 @@ const CONV_LINK_RE = /conversation:\/\/([A-Za-z0-9][A-Za-z0-9_-]{3,127})/;
 const BACKTICK_RE = /`([^`\n]+)`/g;
 const PLACEHOLDER_RE = /^(\[.*\]|<.*>|暂无|-+|NONE|IDLE|ONLINE|OFFLINE|STANDBY|HANDOVER|RETIRED|PENDING|ACTIVE|DONE)$/i;
 
+export function normalizeStatusHead(status) {
+  const raw = String(status ?? '').trim();
+  if (!raw) return '';
+  const head = raw
+    .split(/[\s(（|—–/]/)
+    .find(Boolean)
+    ?.replace(/[*`]/g, '')
+    .replace(/^_+|_+$/g, '')
+    .trim()
+    .toUpperCase() || '';
+  if (
+    head === 'COMPLETED' ||
+    head === 'FINISHED' ||
+    head === 'VERIFIED' ||
+    head.startsWith('INSTALLED_')
+  ) {
+    return 'DONE';
+  }
+  return head;
+}
+
 export function extractConvId(cell) {
   if (!cell || typeof cell !== 'string') return '';
   const m = cell.match(CONV_LINK_RE);
@@ -210,6 +231,7 @@ export function parseRegistry(mdText) {
     }
   }
 
+  result.archivedTotal = result.archivedSessions.length;
   return result;
 }
 
@@ -488,6 +510,69 @@ export function archiveActiveSession(mdText, { conversationId, milestone = '', s
   lines.splice(b4.sepIdx + 1, b4.tableEnd - (b4.sepIdx + 1), ...kept4);
 
   return lines.join('\n');
+}
+
+export function rolloverArchivedSessions(
+  mdText,
+  existingArchiveMd = '',
+  { keepCount = 50 } = {}
+) {
+  const safeKeep = Math.max(5, Math.min(500, Math.trunc(Number(keepCount) || 50)));
+  const lines = String(mdText ?? '').split(/\r?\n/);
+  const sec4 = findSectionRange(lines, (t) => t.includes('归档'), 'Section 4 Archived Sessions');
+  const b4 = findTableBoundsInRange(lines, sec4.start, sec4.end, 'Section 4 Archived Sessions');
+
+  const dataRows = [];
+  for (let i = b4.sepIdx + 1; i < b4.tableEnd; i += 1) {
+    const cells = splitMdRow(lines[i]);
+    if (!cells) continue;
+    const first = cleanMdVal(cells[0]);
+    if (!first || first === '暂无' || first === '-') continue;
+    dataRows.push(lines[i]);
+  }
+
+  if (dataRows.length <= safeKeep) {
+    return {
+      rolledCount: 0,
+      keptCount: dataRows.length,
+      nextRegistryMd: `${lines.join('\n').trimEnd()}\n`,
+      nextArchiveMd: String(existingArchiveMd ?? ''),
+    };
+  }
+
+  const overflowRows = dataRows.slice(0, dataRows.length - safeKeep);
+  const keptRows = dataRows.slice(-safeKeep);
+  lines.splice(
+    b4.sepIdx + 1,
+    b4.tableEnd - (b4.sepIdx + 1),
+    ...(keptRows.length > 0 ? keptRows : ['| `暂无` | - | - |'])
+  );
+
+  const archTrimmed = String(existingArchiveMd ?? '').trim();
+  const baseArchLines = archTrimmed
+    ? archTrimmed.split(/\r?\n/)
+    : [
+        '# 历史里程碑归档总表（SESSION-ARCHIVE）',
+        '',
+        '> 由 Control Tower 从 `SESSION-REGISTRY.md` 第 4 节自动滚动迁入的历史归档记录。',
+        '',
+        '| 会话链接与 ID | 负责任务 / 里程碑 | 核心产出、验证锚点与文档位置 |',
+        '| --- | --- | --- |',
+      ];
+  const seenArchSet = new Set(baseArchLines.map((l) => l.trim()));
+  for (const r of overflowRows) {
+    if (!seenArchSet.has(r.trim())) {
+      baseArchLines.push(r);
+      seenArchSet.add(r.trim());
+    }
+  }
+
+  return {
+    rolledCount: overflowRows.length,
+    keptCount: keptRows.length,
+    nextRegistryMd: `${lines.join('\n').trimEnd()}\n`,
+    nextArchiveMd: `${baseArchLines.join('\n').trimEnd()}\n`,
+  };
 }
 
 export function upsertQueueRow(mdText, item) {
