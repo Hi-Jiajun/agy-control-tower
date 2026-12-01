@@ -26,8 +26,10 @@ const PRIVATE_IP_RE = new RegExp(
   '\\b(?:10\\.\\d{1,3}|172\\.(?:1[6-9]|2\\d|3[01])|' + '192' + '\\.' + '168' + ')\\.\\d{1,3}\\.\\d{1,3}\\b',
   'g'
 );
-const BEARER_RE = /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const BEARER_RE = /((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 const QUERY_TOKEN_RE = /([?&](?:token|key|secret|auth)=)[^&\s"']+/gi;
+const HEADER_TOKEN_RE = /((?:x-sidecar-token|x-antigravity-csrf-token|x-api-key|antigravity_csrf_token|antigravity_sidecar_ui_token)\s*[:=]\s*)[^\s"',;]+/gi;
+const API_KEY_PREFIX_RE = /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{24,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g;
 const SENSITIVE_KEY_RE = /token|secret|password|authorization|cookie|apikey|api_key/i;
 
 export function getFlightLogDir(dataDir) {
@@ -47,6 +49,8 @@ export function sanitizeLogString(input, maxLen = 400) {
     .replace(PRIVATE_IP_RE, '<PRIVATE_IP>')
     .replace(BEARER_RE, '$1<REDACTED>')
     .replace(QUERY_TOKEN_RE, '$1<REDACTED>')
+    .replace(HEADER_TOKEN_RE, '$1<REDACTED>')
+    .replace(API_KEY_PREFIX_RE, '<REDACTED_KEY>')
     .trim();
   if (text.length > maxLen) {
     text = `${text.slice(0, Math.max(16, maxLen - 3))}...`;
@@ -281,6 +285,203 @@ export function summarizeFlightEvents(
     wakeSkippedCount,
     recentErrors,
     logPath: dataDir ? getFlightLogPath(dataDir) : '',
+  };
+}
+
+const FULL_UUID_MASK_RE = /\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+export const FLIGHT_EVENT_LABELS = Object.freeze({
+  write_guard_triggered: '拦截非总控会话修改台账',
+  handover_takeover_allowed: '新总控换届接班放行',
+  handover_warned: '总控上下文压缩达提醒阈值',
+  version_sync_notified: '插件版本升级同步通知',
+  learn_checkpoint_injected: '触发阶段经验总结检查点',
+  learn_hint_injected: '追加周期经验复盘提醒',
+  deferred_receipt_injected: '补注暂存的子任务完工回执',
+  slow_api: '看板后端接口耗时偏高',
+  slow_hook: '生命周期钩子耗时偏高',
+  slow_rpc: '会话桥接调用耗时偏高',
+  bridge_internal_error: '外部会话 CLI 调用失败',
+  bridge_error: '会话桥接指令执行异常',
+  api_error: '看板接口请求参数或状态异常',
+  api_internal_error: '看板后端接口内部异常',
+  static_asset_error: '看板静态资源读取异常',
+  stop_agentapi_failed: '子任务完工回执发送失败',
+  stop_receipt_sent: '子任务完工回执已发送',
+  stop_receipt_queued_inbox: '免打扰期暂存完工回执',
+  stop_wake_skipped: '子任务收尾未触发总控唤醒',
+  stop_wake_deferred_focus_gate: '前台专注保护期延后唤醒总控',
+  deferred_receipt_relayed: '免打扰结束补发完工回执',
+  sentinel_sweep_error: '后台状态巡检异常',
+  state_save_failed: '运行状态缓存落盘失败',
+  registry_parse_failed: '调度台账解析失败',
+  hook_uncaught_error: '生命周期钩子未捕获异常',
+  auth_rejected: '拦截未授权本地请求',
+  dispatch_created: '新建独立子任务会话',
+  registry_initialized: '初始化项目调度台账',
+  registry_archive_rolled_over: '拆分归档历史记录',
+  lease_updated: '更新设备或环境占用锁',
+  controller_updated: '更新当前总控配置',
+  settings_updated: '保存控制塔设置',
+  project_id_fallback_sidecar: '未匹配到工作区专属项目 ID',
+  boost_dispatched: '启动 /boost 深度攻坚会话',
+  boost_controller_dispatched: '投递 /boost 攻坚任务给总控',
+  draft_window_created: '预建空白斜杠命令窗口',
+  draft_window_fallback: '空白预建降级为复制纯净正文',
+  boost_relayed: '外部 /boost 成果汇回总控',
+  boost_relay_deliver_failed: '外部 /boost 成果直发总控失败',
+  sidecar_recycled_on_install: '升级自动重启旧看板进程',
+  release_snapshot_created: '创建实装发布前快照',
+  release_rollback_executed: '执行插件版本回滚',
+  release_installed: '插件版本实装完成',
+});
+
+function maskReportString(str, maxLen = 280) {
+  return sanitizeLogString(String(str ?? '').replace(FULL_UUID_MASK_RE, '#$1'), maxLen);
+}
+
+function maskReportValue(val, depth = 0) {
+  if (val === null || val === undefined) return val;
+  if (typeof val === 'boolean' || typeof val === 'number') return val;
+  if (typeof val === 'string') return maskReportString(val, 240);
+  if (depth >= 4) return '[TRUNCATED]';
+  if (Array.isArray(val)) {
+    return val.slice(0, 20).map((item) => maskReportValue(item, depth + 1));
+  }
+  if (typeof val === 'object') {
+    const out = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(val)) {
+      if (count >= 30) break;
+      count += 1;
+      if (SENSITIVE_KEY_RE.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = maskReportValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return maskReportString(String(val), 240);
+}
+
+export function buildDiagnosticReport({
+  dataDir = '',
+  pluginMeta = {},
+  agentApiAvailable = false,
+  workspaceSummary = null,
+  effectiveSettings = null,
+  maxEvents = 35,
+} = {}) {
+  const generatedAt = new Date().toISOString();
+  const summary = dataDir ? summarizeFlightEvents(dataDir) : {
+    total: 0,
+    windowHours: 24,
+    byLevel: { info: 0, warn: 0, error: 0 },
+    bySource: {},
+    slowCount: 0,
+    guardBlockedCount: 0,
+    wakeSkippedCount: 0,
+  };
+  const maskEventForReport = (ev) => ({
+    ts: ev?.ts || '',
+    level: ev?.level || 'info',
+    source: ev?.source || 'core',
+    event: ev?.event || 'event',
+    label: FLIGHT_EVENT_LABELS[ev?.event] || ev?.event || '运行事件',
+    durationMs: Number.isFinite(ev?.durationMs) ? ev.durationMs : undefined,
+    conv: ev?.conv ? `#${String(ev.conv).slice(0, 8)}` : undefined,
+    message: maskReportString(ev?.message || '', 240),
+    detail: ev?.detail ? maskReportValue(sanitizeLogValue(ev.detail)) : undefined,
+  });
+
+  const rawEvents = dataDir ? readFlightEvents(dataDir, { limit: maxEvents }) : [];
+  const events = rawEvents.map(maskEventForReport);
+  const maskedRecentErrors = Array.isArray(summary.recentErrors)
+    ? summary.recentErrors.map(maskEventForReport)
+    : [];
+
+  const environment = {
+    pluginVersion: String(pluginMeta?.version || 'unknown'),
+    platform: `${process.platform} ${process.arch}`,
+    nodeVersion: process.version,
+    agentApiAvailable: Boolean(agentApiAvailable),
+  };
+
+  const wsInfo = workspaceSummary && typeof workspaceSummary === 'object'
+    ? {
+        bound: Boolean(workspaceSummary.bound),
+        registryExists: Boolean(workspaceSummary.registryExists),
+        registryMode: maskReportString(workspaceSummary.registryMode || 'none', 120) || 'none',
+        registryKb: Math.round((Number(workspaceSummary.contentBytes || 0) / 1024) * 10) / 10,
+        leaseSlots: Number(workspaceSummary.leaseSlots || 0),
+        activeSessions: Number(workspaceSummary.activeSessions || 0),
+        archivedTotal: Number(workspaceSummary.archivedTotal || 0),
+        unreadInbox: workspaceSummary.unreadCounts || { P0: 0, P1: 0, P2: 0, total: 0 },
+      }
+    : { bound: false };
+
+  const cfg = effectiveSettings && typeof effectiveSettings === 'object'
+    ? {
+        modelGuardPolicy: maskReportString(effectiveSettings.modelGuardPolicy || 'compatible', 40) || 'compatible',
+        l0ControllerModel: maskReportString(effectiveSettings.l0ControllerModel || '-', 120) || '-',
+        l2StandardModel: maskReportString(effectiveSettings.l2StandardModel || '-', 120) || '-',
+        boostModel: maskReportString(effectiveSettings.boostModel || '-', 120) || '-',
+        dispatchSurfacePolicy: maskReportString(effectiveSettings.dispatchSurfacePolicy || 'hidden_first', 40) || 'hidden_first',
+        exclusiveLeaseEnabled: effectiveSettings.exclusiveLeaseEnabled !== false,
+        controllerCompactionThreshold: Number(effectiveSettings.controllerCompactionThreshold || 5),
+        registryWriteGuard: maskReportString(effectiveSettings.registryWriteGuard || 'ask', 40) || 'ask',
+        logVerbose: Boolean(effectiveSettings.logVerbose),
+      }
+    : {};
+
+  const errCnt = Number(summary.byLevel?.error || 0);
+  const warnCnt = Number(summary.byLevel?.warn || 0);
+  const mdLines = [
+    '<details>',
+    `<summary>Control Tower 诊断反馈包 (v${environment.pluginVersion} | ${environment.platform} | ${errCnt} 错误 / ${warnCnt} 警告)</summary>`,
+    '',
+    '### 1. 运行环境与组件自检',
+    `- 生成时间: \`${generatedAt}\``,
+    `- 插件版本: \`v${environment.pluginVersion}\` | Node: \`${environment.nodeVersion}\` | 系统: \`${environment.platform}\``,
+    `- 可选 CLI 组件 (\`agentapi\`): \`${environment.agentApiAvailable ? '已就绪' : '未安装 (自动降级为复制指令模式)'}\``,
+    `- 当前项目状态: \`${wsInfo.bound ? (wsInfo.registryExists ? `已启用台账 (${wsInfo.registryMode}, ${wsInfo.registryKb}KB, 槽位:${wsInfo.leaseSlots}, 活跃:${wsInfo.activeSessions}, 归档:${wsInfo.archivedTotal})` : '已打开目录但尚未初始化台账') : '未绑定目录'}\``,
+    wsInfo.unreadInbox
+      ? `- 收件箱未读: \`共 ${wsInfo.unreadInbox.total || 0} 条 (P0:${wsInfo.unreadInbox.P0 || 0} P1:${wsInfo.unreadInbox.P1 || 0} P2:${wsInfo.unreadInbox.P2 || 0})\``
+      : null,
+    '',
+    '### 2. 生效配置摘要（已脱敏）',
+    `- 模型限制策略: \`${cfg.modelGuardPolicy || '-'}\` | 总控模型: \`${cfg.l0ControllerModel || '-'}\` | 常规开发模型: \`${cfg.l2StandardModel || '-'}\` | 深度攻坚 (/boost): \`${cfg.boostModel || '-'}\``,
+    `- 派单偏好: \`${cfg.dispatchSurfacePolicy || '-'}\` | 独占锁启用: \`${cfg.exclusiveLeaseEnabled}\` | 台账写保护: \`${cfg.registryWriteGuard || '-'}\` | 详细日志: \`${cfg.logVerbose}\``,
+    '',
+    `### 3. 近 ${summary.windowHours || 24}h 运行统计与最近日志`,
+    `- 事件总数: \`${summary.total || 0}\` (\`error=${errCnt}\`, \`warn=${warnCnt}\`, \`slow=${summary.slowCount || 0}\`, \`guard=${summary.guardBlockedCount || 0}\`)`,
+    '',
+    '```text',
+    ...(events.length === 0
+      ? ['(暂无日志记录)']
+      : events.slice(0, 25).map((e) => {
+          const dur = e.durationMs !== undefined ? ` (${e.durationMs}ms)` : '';
+          const conv = e.conv ? ` ${e.conv}` : '';
+          return `[${e.ts.slice(0, 19)}] [${String(e.level).toUpperCase()}] [${e.source}] ${e.label} (${e.event})${conv}${dur}${e.message ? ` - ${e.message}` : ''}`;
+        })),
+    '```',
+    '</details>',
+  ].filter((line) => line !== null && line !== undefined);
+
+  return {
+    ok: true,
+    generatedAt,
+    environment,
+    workspace: wsInfo,
+    settings: cfg,
+    summary: {
+      ...summary,
+      recentErrors: maskedRecentErrors,
+      logPath: '<PLUGIN_DATA>/logs/ct-flight.jsonl',
+    },
+    events,
+    markdown: mdLines.join('\n'),
   };
 }
 

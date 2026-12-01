@@ -14,7 +14,11 @@ import {
   resolveEffectiveSettings,
 } from '../../../lib/settings.mjs';
 import { loadPluginState } from '../../../lib/transcript.mjs';
-import { formatWorkspaceLabel, isLeaseIdle } from '../ui-logic.mjs';
+import {
+  disambiguateWorkspaceLabels,
+  formatWorkspaceLabel,
+  isLeaseIdle,
+} from '../ui-logic.mjs';
 
 /**
  * Strictly read-only cross-workspace global summary across all Control Tower workspaces.
@@ -33,11 +37,20 @@ export function buildMultiWorkspaceOverview({
     seedWorkspaces: [cleanCurrent, ...(Array.isArray(recentWorkspaces) ? recentWorkspaces : [])],
     maxEntries: 24,
   });
+  // Sort shallower directories first (except current workspace) so parent workspace wins when sharing a subdirectory registry
+  candidates.sort((a, b) => {
+    if (a === cleanCurrent) return -1;
+    if (b === cleanCurrent) return 1;
+    const depthA = a.split(/[\\/]+/).filter(Boolean).length;
+    const depthB = b.split(/[\\/]+/).filter(Boolean).length;
+    return depthA - depthB;
+  });
 
   const pluginState = dataDir && existsSync(dataDir) ? loadPluginState(dataDir) : { controllers: {} };
   const preloadedPlugin = loadPluginSettings(dataDir);
   const preloadedGlobal = loadGlobalSettings(dataDir);
   const preloadedHostPerm = readHostPermissionPolicy({ env: process.env });
+  const seenRegistryPaths = new Set();
   const workspaces = [];
   let totalP0 = 0;
   let totalP1 = 0;
@@ -45,6 +58,7 @@ export function buildMultiWorkspaceOverview({
   let otherAttentionCount = 0;
 
   for (const wsReal of candidates) {
+    if (!existsSync(wsReal)) continue;
     const resolved = resolveEffectiveSettings({
       dataDir,
       wsReal,
@@ -59,6 +73,13 @@ export function buildMultiWorkspaceOverview({
       dataDir,
       workspaceSettings: resolved.workspace,
     });
+    const isCurrent = Boolean(cleanCurrent && wsReal === cleanCurrent);
+    if (found?.absPath) {
+      if (seenRegistryPaths.has(found.absPath) && !isCurrent) {
+        continue;
+      }
+      seenRegistryPaths.add(found.absPath);
+    }
 
     let roadmapDone = 0;
     let roadmapTotal = 0;
@@ -68,6 +89,7 @@ export function buildMultiWorkspaceOverview({
       const rm = loadWorkspaceRoadmap(wsReal, {
         dataDir,
         workspaceSettings: resolved.workspace,
+        includeHandoffs: false,
       });
       if (rm.exists && rm.graph) {
         roadmapExists = true;
@@ -79,7 +101,6 @@ export function buildMultiWorkspaceOverview({
       roadmapExists = false;
     }
 
-    const isCurrent = Boolean(cleanCurrent && wsReal === cleanCurrent);
     // Focus global drawer on Control Tower workspaces (plus currently open workspace)
     if (!found && !roadmapExists && !isCurrent) {
       continue;
@@ -107,7 +128,17 @@ export function buildMultiWorkspaceOverview({
       }
     }
 
-    const handoverIgnored = Boolean(ctrlId && pluginState.controllers?.[ctrlId]?.handoverIgnored);
+    const ctrlLower = ctrlId.toLowerCase();
+    const handoverIgnored = Boolean(
+      ctrlId &&
+        (pluginState.controllers?.[ctrlId]?.handoverIgnored ||
+          (ctrlLower.length >= 8 &&
+            Object.entries(pluginState.controllers || {}).some(([k, v]) => {
+              if (!v?.handoverIgnored) return false;
+              const kl = String(k || '').trim().toLowerCase();
+              return kl.length >= 8 && (kl.startsWith(ctrlLower) || ctrlLower.startsWith(kl));
+            })))
+    );
     const inboxSummary = summarizeInbox(loadWorkspaceInbox(dataDir, wsReal), {
       focusCooldownSec: resolved.plugin.focusCooldownSec,
       activeControllerId: ctrlId,
@@ -127,10 +158,9 @@ export function buildMultiWorkspaceOverview({
     }
 
     const lbl = formatWorkspaceLabel(wsReal);
-    const shortName = lbl.parent ? `${lbl.parent}/${lbl.name}` : lbl.name;
     workspaces.push({
       workspace: wsReal,
-      shortName,
+      shortName: lbl.name,
       isCurrent,
       registryExists: Boolean(found),
       registryIsManaged: Boolean(found?.isManaged),
@@ -147,6 +177,11 @@ export function buildMultiWorkspaceOverview({
       roadmapTotal,
       roadmapReady,
     });
+  }
+
+  const labelMap = disambiguateWorkspaceLabels(workspaces.map((w) => w.workspace));
+  for (const w of workspaces) {
+    w.shortName = labelMap.get(w.workspace) || w.shortName;
   }
 
   workspaces.sort((a, b) => {

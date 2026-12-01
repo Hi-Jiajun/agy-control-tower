@@ -1,11 +1,15 @@
 import {
+  buildLearnRequestPrompt,
   buildPrefilledHandoverText,
   computeControllerHealth,
   computeOverviewRestraint,
   escHtml as esc,
+  formatBoostStatusBadge,
   formatFocusGateBadge,
   formatGlobalWorkspacesBadge,
   formatInboxPriorityClass,
+  formatModelDisplay,
+  formatWorkspaceLabel,
   isLeaseIdle,
 } from '../ui-logic.mjs';
 
@@ -42,20 +46,20 @@ export function renderGlobalWorkspacesDrawer(ctx, snap, { forceList = false } = 
           <div class="card-head">
             <strong>${esc(w.shortName)}${w.isCurrent ? ' (当前)' : ''}</strong>
             <div class="actions">
-              <span class="badge ${leaseCls}">${esc(w.leaseIdle ? '锁空闲' : '持锁中')}</span>
-              <span class="badge ${inboxCls}">P0:${esc(uc.P0)} P1:${esc(uc.P1)}</span>
+              <span class="badge ${leaseCls}">${esc(w.leaseIdle ? '锁空闲' : '占用中')}</span>
+              <span class="badge ${inboxCls}">紧急:${esc(uc.P0)} 待办:${esc(uc.P1)}</span>
             </div>
           </div>
-          <div class="item-meta">总控: ${esc(ctrlText)} | 活跃会话: ${esc(w.activeSessionCount)} | 路线图: ${esc(rmText)}</div>
+          <div class="item-meta">总控: ${esc(ctrlText)} | 子任务: ${esc(w.activeSessionCount)} | 路线图: ${esc(rmText)}</div>
           <div class="actions">
             ${
               !w.isCurrent
-                ? `<button type="button" class="btn btn-primary btn-sm switch-ws-card-btn" data-ws="${esc(w.workspace)}">切换至此工作区</button>`
+                ? `<button type="button" class="btn btn-primary btn-sm switch-ws-card-btn" data-ws="${esc(w.workspace)}">切换到此项目</button>`
                 : ''
             }
             ${
               w.controllerId
-                ? `<button type="button" class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(w.controllerId)}">跳转总控</button>`
+                ? `<button type="button" class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(w.controllerId)}">打开总控</button>`
                 : ''
             }
           </div>
@@ -67,38 +71,58 @@ export function renderGlobalWorkspacesDrawer(ctx, snap, { forceList = false } = 
 }
 
 export function renderAttentionBanner(ctx, snap) {
-  const { $ } = ctx;
+  const { $, setHtmlIfChanged } = ctx;
   const enabled = snap?.settings?.plugin?.attentionBannerEnabled !== false;
   const items = Array.isArray(snap?.attention?.items) ? snap.attention.items : [];
   const banner = $('attention-banner');
+  const listEl = $('attention-list');
   if (!enabled || items.length === 0) {
     banner.classList.add('hidden');
-    $('attention-list').innerHTML = '';
+    setHtmlIfChanged(listEl, '');
     return;
   }
   banner.classList.remove('hidden');
-  $('attention-list').innerHTML = items
-    .map((item) => {
-      const isHandover = item.kind === 'handover';
-      const ctrlId = item.controllerId || snap?.parsed?.controller?.currentControllerId || '';
-      const actionBtns = isHandover
-        ? `
-          <button class="btn btn-primary btn-sm spawn-handover-btn" data-id="${esc(ctrlId)}">一键接班</button>
-          <button class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(ctrlId)}">跳转总控</button>
-          <button class="btn btn-ghost btn-sm dismiss-att-btn" data-kind="handover" data-id="${esc(item.id)}" data-ctrl="${esc(ctrlId)}">本会话忽略</button>
+  setHtmlIfChanged(
+    listEl,
+    items
+      .map((item) => {
+        const isHandover = item.kind === 'handover';
+        const ctrlId = item.controllerId || snap?.parsed?.controller?.currentControllerId || '';
+        const actionBtns = isHandover
+          ? `
+          <button class="btn btn-primary btn-sm spawn-handover-btn" data-id="${esc(ctrlId)}">新开接班会话</button>
+          <button class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(ctrlId)}">打开总控</button>
+          <button class="btn btn-ghost btn-sm dismiss-att-btn" data-kind="handover" data-id="${esc(item.id)}" data-ctrl="${esc(ctrlId)}">忽略提醒</button>
         `
-        : `
-          <button class="btn btn-primary btn-sm jump-conv-btn" data-id="${esc(ctrlId)}">跳转总控拍板</button>
-          <button class="btn btn-ghost btn-sm dismiss-att-btn" data-id="${esc(item.id)}">已处理</button>
+          : `
+          <button class="btn btn-primary btn-sm jump-conv-btn" data-id="${esc(ctrlId)}">去总控处理</button>
+          <button class="btn btn-ghost btn-sm dismiss-att-btn" data-id="${esc(item.id)}">标为已读</button>
         `;
-      return `
+        return `
         <div class="attention-item">
           <span>${esc(item.summary || item.title || item.kind)}</span>
           <div class="actions">${actionBtns}</div>
         </div>
       `;
-    })
-    .join('');
+      })
+      .join('')
+  );
+}
+
+const AUTONOMY_LABELS = {
+  autonomous: '高自主',
+  balanced: '均衡',
+  strict: '严格请示',
+};
+
+function fillLeaseFormFromSlot($, slot) {
+  if (!slot) return;
+  $('lf-lockStatus').value = slot.lockStatus || '';
+  $('lf-holder').value = slot.holder || '-';
+  $('lf-resource').value = slot.resource || '-';
+  $('lf-since').value = slot.since || '-';
+  $('lf-scope').value = slot.scope || '-';
+  $('lf-releaseCriteria').value = slot.releaseCriteria || '-';
 }
 
 export function renderOverview(ctx, snap) {
@@ -106,7 +130,8 @@ export function renderOverview(ctx, snap) {
   const eff = snap.settings?.effective || {};
   const leaseEnabled = eff.exclusiveLeaseEnabled !== false;
   const lease = snap.parsed?.lease || {};
-  const statusText = leaseEnabled ? lease.lockStatus || '-' : '无独占资源模式';
+  const leases = Array.isArray(snap.parsed?.leases) ? snap.parsed.leases : [];
+  const statusText = leaseEnabled ? lease.lockStatus || '-' : '未启用独占锁';
   const inbox = snap.inbox || {
     focus: { mode: 'idle' },
     unreadCounts: { P0: 0, P1: 0, P2: 0, total: 0 },
@@ -120,8 +145,8 @@ export function renderOverview(ctx, snap) {
   });
 
   const pill = $('lease-status-pill');
-  pill.textContent = statusText;
   const isIdle = isLeaseIdle(statusText, leaseEnabled);
+  pill.textContent = !leaseEnabled ? '未启用' : isIdle ? '空闲' : statusText;
   pill.className = `badge ${isIdle ? 'badge-ok' : 'badge-warn'}`;
 
   $('release-lease-btn')?.classList.toggle('hidden', !restraint.showReleaseLeaseBtn);
@@ -129,29 +154,69 @@ export function renderOverview(ctx, snap) {
   $('lease-active-wrap').classList.toggle('hidden', !leaseEnabled);
 
   if (leaseEnabled) {
-    $('lease-idle-summary')?.classList.toggle('hidden', restraint.showFullLeaseGrid);
-    $('lease-view')?.classList.toggle('hidden', !restraint.showFullLeaseGrid);
-    setHtmlIfChanged(
-      $('lease-view'),
-      [
-        ['锁状态', lease.lockStatus || '-'],
-        ['持锁会话', lease.holder || '-'],
-        ['独占对象', lease.resource || '-'],
-        ['起始时间', lease.since || '-'],
-        ['操作范围', lease.scope || '-'],
-        ['解锁判据', lease.releaseCriteria || '-'],
-      ]
-        .map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div>`)
-        .join('')
-    );
+    const isMultiSlot = leases.length > 1;
+    $('lease-idle-summary')?.classList.toggle('hidden', restraint.showFullLeaseGrid || isMultiSlot);
+    $('lease-slots-list')?.classList.toggle('hidden', !isMultiSlot);
+    $('lease-view')?.classList.toggle('hidden', !restraint.showFullLeaseGrid || isMultiSlot);
+
+    if (isMultiSlot) {
+      setHtmlIfChanged(
+        $('lease-slots-list'),
+        leases
+          .map((s, idx) => {
+            const slotIdle = isLeaseIdle(s.lockStatus, true);
+            const title = s.title || s.resource || `锁槽位 ${idx + 1}`;
+            return `
+              <div class="item-box">
+                <div class="card-head">
+                  <strong>${esc(title)}</strong>
+                  <div class="actions">
+                    <span class="badge ${slotIdle ? 'badge-ok' : 'badge-warn'}">${esc(slotIdle ? '空闲' : s.lockStatus || '占用中')}</span>
+                    ${!slotIdle ? `<button type="button" class="btn btn-warn btn-xs release-slot-btn" data-slot="${idx}">释放</button>` : ''}
+                  </div>
+                </div>
+                ${!slotIdle ? `<div class="item-meta">占用会话: ${esc(s.holder || '-')} | 起始: ${esc(s.since || '-')}</div>` : ''}
+              </div>
+            `;
+          })
+          .join('')
+      );
+    } else {
+      setHtmlIfChanged(
+        $('lease-view'),
+        [
+          ['占用状态', lease.lockStatus || '-'],
+          ['占用会话', lease.holder || '-'],
+          ['设备 / 环境', lease.resource || '-'],
+          ['开始时间', lease.since || '-'],
+          ['注意事项', lease.scope || '-'],
+          ['释放要求', lease.releaseCriteria || '-'],
+        ]
+          .map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${esc(v)}</div>`)
+          .join('')
+      );
+    }
+
+    const slotWrap = $('lf-slot-wrap');
+    const slotSel = $('lf-slotIndex');
+    if (slotWrap && slotSel) {
+      slotWrap.classList.toggle('hidden', !isMultiSlot);
+      if (isMultiSlot) {
+        const prevIdx = Number(slotSel.value || 0);
+        slotSel.innerHTML = leases
+          .map(
+            (s, idx) =>
+              `<option value="${idx}">${esc(s.title || s.resource || `槽位 ${idx + 1}`)}</option>`
+          )
+          .join('');
+        slotSel.value = String(prevIdx >= 0 && prevIdx < leases.length ? prevIdx : 0);
+      } else {
+        slotSel.innerHTML = '';
+      }
+    }
 
     if ($('lease-form').classList.contains('hidden')) {
-      $('lf-lockStatus').value = lease.lockStatus || '';
-      $('lf-holder').value = lease.holder || '-';
-      $('lf-resource').value = lease.resource || '-';
-      $('lf-since').value = lease.since || '-';
-      $('lf-scope').value = lease.scope || '-';
-      $('lf-releaseCriteria').value = lease.releaseCriteria || '-';
+      fillLeaseFormFromSlot($, isMultiSlot ? leases[0] : lease);
     }
   }
 
@@ -169,23 +234,39 @@ export function renderOverview(ctx, snap) {
   $('ctrl-alert-text').textContent = health.alertText;
 
   const autoBadge = $('ctrl-autonomy-badge');
-  autoBadge.textContent = `代决策: ${eff.effectiveAutonomy || 'balanced'}`;
+  const autoKey = eff.effectiveAutonomy || 'balanced';
+  autoBadge.textContent = `自动拍板: ${AUTONOMY_LABELS[autoKey] || autoKey}`;
 
   const cleanCtrlModel = String(ctrl.defaultModel || eff.l0ControllerModel || '-')
     .replace(/^`+|`+$/g, '')
     .trim();
-  const stepStr = tel.exists ? `${tel.maxStepIndex || tel.lineCount} 步 (${tel.lineCount} 条)` : '未定位到日志';
+  const stepStr = tel.exists ? `${tel.maxStepIndex || tel.lineCount} 步` : '未读取到会话记录';
   const ctrlStatusUpper = String(ctrl.currentControllerStatus || '').toUpperCase();
   const statusDotCls =
     ctrlStatusUpper === 'ONLINE' ? 'online' : ctrlStatusUpper === 'HANDOVER' ? 'warn' : '';
-  const statusHtml = `<span class="status-dot-inline ${statusDotCls}"></span>${esc(ctrl.currentControllerStatus || '-')} | ${esc(tel.lastModel || '-')}`;
+  const statusLabel =
+    ctrlStatusUpper === 'ONLINE'
+      ? '在线'
+      : ctrlStatusUpper === 'STANDBY'
+        ? '待命'
+        : ctrlStatusUpper === 'HANDOVER'
+          ? '交接中'
+          : ctrl.currentControllerStatus || '-';
+  const ctrlBoostBadge = formatBoostStatusBadge({
+    boostActivated: Boolean(ctrl.boostActivated ?? tel.boostActivated),
+    boostIntended: Boolean(ctrl.boostIntended ?? tel.boostIntended),
+  });
+  const boostBadgeHtml = ctrlBoostBadge
+    ? ` <span class="badge ${ctrlBoostBadge.badgeClass}" title="${esc(ctrlBoostBadge.hint || '当前总控已点亮 /boost 芯片')}">${esc(ctrlBoostBadge.badgeText)}</span>`
+    : '';
+  const statusHtml = `<span class="status-dot-inline ${statusDotCls}"></span>${esc(statusLabel)}${tel.lastModel ? ` | ${esc(tel.lastModel)}` : ''}${boostBadgeHtml}`;
   setHtmlIfChanged(
     $('ctrl-view'),
     [
-      ['总控 ID', esc(ctrl.currentControllerId || '未登记')],
-      ['常驻模型', esc(cleanCtrlModel || '-')],
-      ['运行状态', statusHtml],
-      ['日志进度', esc(`${stepStr}${tel.lastUpdatedAt ? ` | ${tel.lastUpdatedAt}` : ''}`)],
+      ['会话 ID', esc(ctrl.currentControllerId || '尚未设置')],
+      ['使用模型', esc(formatModelDisplay(cleanCtrlModel))],
+      ['当前状态', statusHtml],
+      ['运行进度', esc(`${stepStr}${tel.lastUpdatedAt ? ` | ${tel.lastUpdatedAt}` : ''}`)],
     ]
       .map(([k, vHtml]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${vHtml}</div>`)
       .join('')
@@ -193,7 +274,9 @@ export function renderOverview(ctx, snap) {
 
   if ($('ctrl-form').classList.contains('hidden')) {
     $('cf-controllerId').value = ctrl.currentControllerId || window.sidecar?.conversationId || '';
-    $('cf-status').value = ctrl.currentControllerStatus || 'ONLINE';
+    const validCtrlSt = new Set(['ONLINE', 'STANDBY', 'HANDOVER']);
+    const normCtrlSt = String(ctrl.currentControllerStatus || 'ONLINE').trim().toUpperCase();
+    $('cf-status').value = validCtrlSt.has(normCtrlSt) ? normCtrlSt : 'ONLINE';
     setModelField(
       'cf-defaultModel',
       cleanCtrlModel && cleanCtrlModel !== '-' ? cleanCtrlModel : 'Gemini 4 Neon (XHigh)'
@@ -226,26 +309,27 @@ export function renderOverview(ctx, snap) {
   const inboxList = $('inbox-list');
   const items = Array.isArray(inbox.items) ? inbox.items.slice(0, 12) : [];
   if (items.length === 0) {
-    setHtmlIfChanged(inboxList, '<p class="empty-inline">哨兵巡检正常，暂无待处理后台事件。</p>');
+    setHtmlIfChanged(inboxList, '<p class="empty-inline">后台运行正常，暂无异常报错或待处理提醒。</p>');
   } else {
     setHtmlIfChanged(
       inboxList,
       items
         .map((it) => {
           const pCls = formatInboxPriorityClass(it.priority);
+          const pLabel = it.priority === 'P0' ? '紧急' : it.priority === 'P1' ? '重要' : '提醒';
           return `
             <div class="item-box ${it.acked ? 'inbox-row-acked' : ''}">
               <div class="card-head">
                 <strong>${esc(it.title || it.kind)}</strong>
-                <span class="badge ${pCls}">${esc(it.priority)}${it.acked ? ' 已读' : ''}</span>
+                <span class="badge ${pCls}">${esc(pLabel)}${it.acked ? ' 已读' : ''}</span>
               </div>
               <div class="item-meta">${esc(it.summary || '-')}</div>
               ${
                 !it.acked
                   ? `<div class="actions">
-                      <button class="btn btn-ghost btn-xs inbox-deliver-btn" data-id="${esc(it.id)}">投递</button>
-                      <button class="btn btn-ghost btn-xs inbox-ack-btn" data-id="${esc(it.id)}">已读</button>
-                      ${it.convId ? `<button class="btn btn-ghost btn-xs jump-conv-btn" data-id="${esc(it.convId)}">跳转</button>` : ''}
+                      <button class="btn btn-ghost btn-xs inbox-deliver-btn" data-id="${esc(it.id)}">发给总控</button>
+                      <button class="btn btn-ghost btn-xs inbox-ack-btn" data-id="${esc(it.id)}">标为已读</button>
+                      ${it.convId ? `<button class="btn btn-ghost btn-xs jump-conv-btn" data-id="${esc(it.convId)}">查看会话</button>` : ''}
                     </div>`
                   : ''
               }
@@ -260,17 +344,34 @@ export function renderOverview(ctx, snap) {
 export async function spawnHandoverController(ctx, oldCtrlId) {
   const { state, api, showToast, copyText } = ctx;
   const eff = state.snap?.settings?.effective || {};
-  const model = eff.l0ControllerModel || 'Gemini 4 Neon (XHigh)';
+  const model = eff.l0ControllerModel || 'Gemini 4 Neon (Extra High)';
+  const ctrl = state.snap?.parsed?.controller || {};
+  const effectiveOldCtrlId = String(oldCtrlId || ctrl.currentControllerId || '').trim();
+  const nextTerm = (ctrl.handoverHistory?.length || 0) + 1;
+  const wsName = formatWorkspaceLabel(state.workspace || '').name;
+  const title =
+    wsName && wsName !== '未绑定工作区'
+      ? `${wsName} 总控（第 ${nextTerm} 任）`
+      : `常驻总控（第 ${nextTerm} 任）`;
   const handoverPrompt = buildPrefilledHandoverText(state.snap);
+  if (state.snap?.capabilities?.agentapiAvailable === false) {
+    const ok = await copyText(handoverPrompt);
+    showToast(
+      ok ? '已复制换届交接说明，请新建聊天窗口粘贴发送' : '复制失败，请手动点击复制交接单',
+      !ok
+    );
+    return;
+  }
   try {
     const res = await api('/_sidecar/new-conversation', {
       method: 'POST',
       body: {
         workspace: state.workspace,
         handoverForWorkspace: true,
+        targetControllerId: effectiveOldCtrlId,
         sourceConversationId: window.sidecar?.conversationId || '',
         model,
-        title: 'Control Tower 换届接班总控',
+        title,
         message: handoverPrompt,
       },
     });
@@ -296,28 +397,39 @@ export function bindOverviewEvents(ctx) {
 
   $('edit-lease-btn').addEventListener('click', () => {
     const wasHidden = $('lease-form').classList.contains('hidden');
-    if (wasHidden && state.snap?.parsed?.lease) {
-      const lease = state.snap.parsed.lease;
-      $('lf-lockStatus').value = lease.lockStatus || '';
-      $('lf-holder').value = lease.holder || '-';
-      $('lf-resource').value = lease.resource || '-';
-      $('lf-since').value = lease.since || '-';
-      $('lf-scope').value = lease.scope || '-';
-      $('lf-releaseCriteria').value = lease.releaseCriteria || '-';
+    if (wasHidden && state.snap?.parsed) {
+      const leases = Array.isArray(state.snap.parsed.leases) ? state.snap.parsed.leases : [];
+      if (leases.length > 1) {
+        const heldIdx = leases.findIndex((s) => !isLeaseIdle(s.lockStatus, true));
+        const pickIdx = heldIdx >= 0 ? heldIdx : 0;
+        if ($('lf-slotIndex')) $('lf-slotIndex').value = String(pickIdx);
+        fillLeaseFormFromSlot($, leases[pickIdx]);
+      } else if (state.snap.parsed.lease) {
+        fillLeaseFormFromSlot($, state.snap.parsed.lease);
+      }
     }
     $('lease-form').classList.toggle('hidden');
+  });
+  $('lf-slotIndex')?.addEventListener('change', (e) => {
+    const leases = Array.isArray(state.snap?.parsed?.leases) ? state.snap.parsed.leases : [];
+    const idx = Number(e.target.value || 0);
+    if (leases[idx]) fillLeaseFormFromSlot($, leases[idx]);
   });
   $('cancel-lease-btn').addEventListener('click', () => $('lease-form').classList.add('hidden'));
 
   $('lease-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
+      const leases = Array.isArray(state.snap?.parsed?.leases) ? state.snap.parsed.leases : [];
+      const slotIndex =
+        leases.length > 1 && $('lf-slotIndex') ? Number($('lf-slotIndex').value || 0) : undefined;
       const res = await api('/api/lease/update', {
         method: 'POST',
         body: {
           workspace: state.workspace,
           relPath: state.snap.registryRelPath,
           expectedHash: state.snap.hash,
+          ...(slotIndex !== undefined ? { slotIndex } : {}),
           lockStatus: $('lf-lockStatus').value,
           holder: $('lf-holder').value,
           resource: $('lf-resource').value,
@@ -328,7 +440,30 @@ export function bindOverviewEvents(ctx) {
       });
       $('lease-form').classList.add('hidden');
       render(res.snapshot);
-      showToast('已更新独占资源租约');
+      showToast('已更新设备与环境占用锁');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  $('lease-slots-list')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest?.('.release-slot-btn');
+    if (!btn) return;
+    const slotIndex = Number(btn.dataset.slot);
+    if (!Number.isInteger(slotIndex)) return;
+    try {
+      const res = await api('/api/lease/update', {
+        method: 'POST',
+        body: {
+          workspace: state.workspace,
+          relPath: state.snap.registryRelPath,
+          expectedHash: state.snap.hash,
+          action: 'release',
+          slotIndex,
+        },
+      });
+      render(res.snapshot);
+      showToast('已释放该槽位占用锁');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -346,7 +481,7 @@ export function bindOverviewEvents(ctx) {
         },
       });
       render(res.snapshot);
-      showToast('已一键释放独占锁为 IDLE');
+      showToast('已释放占用锁为空闲');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -357,11 +492,13 @@ export function bindOverviewEvents(ctx) {
     if (wasHidden && state.snap) {
       const ctrl = state.snap.parsed?.controller || {};
       const eff = state.snap.settings?.effective || {};
-      const cleanModel = String(ctrl.defaultModel || eff.l0ControllerModel || 'Gemini 4 Neon (XHigh)')
+      const cleanModel = String(ctrl.defaultModel || eff.l0ControllerModel || 'Gemini 4 Neon')
         .replace(/^`+|`+$/g, '')
         .trim();
       $('cf-controllerId').value = ctrl.currentControllerId || window.sidecar?.conversationId || '';
-      $('cf-status').value = ctrl.currentControllerStatus || 'ONLINE';
+      const validCtrlSt = new Set(['ONLINE', 'STANDBY', 'HANDOVER']);
+      const normCtrlSt = String(ctrl.currentControllerStatus || 'ONLINE').trim().toUpperCase();
+      $('cf-status').value = validCtrlSt.has(normCtrlSt) ? normCtrlSt : 'ONLINE';
       setModelField('cf-defaultModel', cleanModel && cleanModel !== '-' ? cleanModel : 'Gemini 4 Neon (XHigh)');
     }
     $('ctrl-form').classList.toggle('hidden');
@@ -371,18 +508,29 @@ export function bindOverviewEvents(ctx) {
     const btn = $('ctrl-learn-btn');
     const id = state.snap?.parsed?.controller?.currentControllerId;
     if (!id) return showToast('未登记现役总控 ID', true);
+    const learnPrompt = buildLearnRequestPrompt({ target: 'controller' });
     await withBusyButton(btn, async () => {
       try {
+        if (state.snap?.capabilities?.agentapiAvailable === false) {
+          const ok = await copyText(learnPrompt);
+          showToast(
+            ok
+              ? '未检测到 agentapi，已复制 [CT_LEARN_REQUEST] 结构化复盘指令，请切到总控会话粘贴发送'
+              : '复制失败',
+            !ok
+          );
+          return;
+        }
         await api('/_sidecar/send-message', {
           method: 'POST',
           body: {
+            workspace: state.workspace,
             conversationId: id,
             title: '[CT学习沉淀]',
-            message:
-              '/learn 请结合本会话近期用户纠偏、排障根因与阶段经验候选，按原生 /learn 规范产出精简 learning_proposal.md 提案供我审批；如无新可复用经验请直接说明无需变更。',
+            message: learnPrompt,
           },
         });
-        showToast('已向现役总控发送 /learn 学习指令');
+        showToast('已向现役总控发送结构化经验复盘指令');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -420,10 +568,21 @@ export function bindOverviewEvents(ctx) {
     }
   });
 
-  $('jump-ctrl-btn').addEventListener('click', () => {
+  $('jump-ctrl-btn').addEventListener('click', async () => {
     const id = state.snap?.parsed?.controller?.currentControllerId;
     if (!id) return showToast('未登记总控 ID', true);
-    window.sidecar?.ui?.toggleConversation?.(id);
+    if (typeof window.sidecar?.ui?.toggleConversation === 'function') {
+      window.sidecar.ui.toggleConversation(id);
+    } else {
+      const ok = await copyText(id);
+      showToast(ok ? '当前环境不支持直接跳转，已复制总控 ID' : '复制失败', !ok);
+    }
+  });
+
+  $('ctrl-quick-boost-btn')?.addEventListener('click', () => {
+    if (typeof ctx.openBoostDispatchForm === 'function') {
+      ctx.openBoostDispatchForm();
+    }
   });
 
   $('copy-ctrl-id-btn').addEventListener('click', async () => {
@@ -434,7 +593,7 @@ export function bindOverviewEvents(ctx) {
 
   const handleCopyHandover = async () => {
     const ok = await copyText(buildPrefilledHandoverText(state.snap));
-    showToast(ok ? '已复制预填换届交接卡' : '复制失败', !ok);
+    showToast(ok ? '已复制换届交接说明' : '复制失败', !ok);
   };
   $('copy-handover-btn').addEventListener('click', handleCopyHandover);
   $('copy-handover-raw-btn').addEventListener('click', handleCopyHandover);
@@ -473,7 +632,7 @@ export function bindOverviewEvents(ctx) {
           body: { workspace: state.workspace },
         });
         render(res.snapshot);
-        showToast(`哨兵巡检完成，新捕获 ${res.detectedCount || 0} 条事件`);
+        showToast(`检查完成，新发现 ${res.detectedCount || 0} 条状态变化`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -484,6 +643,21 @@ export function bindOverviewEvents(ctx) {
     withBusyButton($('inbox-deliver-all-btn'), async () => {
       if (!state.workspace) return;
       try {
+        if (state.snap?.capabilities?.agentapiAvailable === false) {
+          const unread = (state.snap?.inbox?.items || []).filter((x) => !x.acked);
+          if (unread.length === 0) {
+            showToast('暂无未读事件可投递');
+            return;
+          }
+          const lines = unread.map((t) => `[${t.priority}] ${t.title}: ${t.summary}`);
+          const msg = `[CT_INBOX_DELIVER] 以下为看板收集的 ${unread.length} 条未读后台事件，请核查处理：\n${lines.join('\n')}`;
+          const ok = await copyText(msg);
+          showToast(
+            ok ? '未检测到 agentapi，已复制全部未读通知，请粘贴给现役总控处理' : '复制失败',
+            !ok
+          );
+          return;
+        }
         const res = await api('/api/inbox/deliver', {
           method: 'POST',
           body: { workspace: state.workspace },

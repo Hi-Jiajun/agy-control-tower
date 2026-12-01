@@ -20,8 +20,10 @@ export class SseHub {
   #clients = new Set();
   #watchers = new Map();
   #debounceTimer = null;
+  #diagDebounceTimer = null;
   #pendingWorkspace = '';
   #pendingReason = '';
+  #pendingDiagReason = '';
   #watchedWorkspaces = new Set();
   #dataDir = '';
   #onFsEvent = null;
@@ -131,6 +133,49 @@ export class SseHub {
     return delivered;
   }
 
+  notifyDiagnostics({ reason = 'flight_log' } = {}) {
+    if (this.#clients.size === 0) return 0;
+    this.#syncWatchers();
+    this.#scheduleDebouncedDiagNotify(reason);
+    return this.#clients.size;
+  }
+
+  #emitDiagnostics(reason) {
+    if (this.#clients.size === 0) return 0;
+    const payload = JSON.stringify({
+      reason: String(reason || 'flight_log'),
+      ts: Date.now(),
+    });
+    const frame = `event: diagnostics_changed\ndata: ${payload}\n\n`;
+    let delivered = 0;
+    for (const client of [...this.#clients]) {
+      try {
+        if (!client.res.writableEnded) {
+          client.res.write(frame);
+          delivered += 1;
+        }
+      } catch {
+        clearInterval(client.heartbeatTimer);
+        this.#clients.delete(client);
+      }
+    }
+    return delivered;
+  }
+
+  #scheduleDebouncedDiagNotify(reason) {
+    this.#pendingDiagReason = reason || 'flight_log';
+    if (this.#diagDebounceTimer) clearTimeout(this.#diagDebounceTimer);
+    this.#diagDebounceTimer = setTimeout(() => {
+      this.#diagDebounceTimer = null;
+      const rsn = this.#pendingDiagReason;
+      this.#pendingDiagReason = '';
+      this.#emitDiagnostics(rsn);
+    }, WATCH_DEBOUNCE_MS);
+    if (typeof this.#diagDebounceTimer.unref === 'function') {
+      this.#diagDebounceTimer.unref();
+    }
+  }
+
   #scheduleDebouncedNotify(workspace, reason) {
     if (workspace) this.#pendingWorkspace = workspace;
     this.#pendingReason = reason || 'fs_watch';
@@ -156,7 +201,7 @@ export class SseHub {
     }
   }
 
-  #ensureDirWatcher(dirPath, associatedWorkspace = '') {
+  #ensureDirWatcher(dirPath, associatedWorkspace = '', { channel = 'workspace' } = {}) {
     if (!dirPath) return;
     if (!existsSync(dirPath)) {
       const staleWatcher = this.#watchers.get(dirPath);
@@ -182,6 +227,10 @@ export class SseHub {
           this.#watchers.delete(dirPath);
         }
         if (isTransientWatchFilename(filename)) return;
+        if (channel === 'diagnostics') {
+          this.#scheduleDebouncedDiagNotify(`fs:${filename || 'flight_log'}`);
+          return;
+        }
         this.#scheduleDebouncedNotify(associatedWorkspace, `fs:${filename || 'change'}`);
       });
       watcher.on('error', () => {
@@ -205,10 +254,14 @@ export class SseHub {
     if (this.#clients.size === 0) return;
     const desired = new Map();
     if (this.#dataDir && existsSync(this.#dataDir)) {
-      desired.set(this.#dataDir, '');
+      desired.set(this.#dataDir, { ws: '', channel: 'workspace' });
       const wsRootDir = join(this.#dataDir, 'workspaces');
       if (existsSync(wsRootDir)) {
-        desired.set(wsRootDir, '');
+        desired.set(wsRootDir, { ws: '', channel: 'workspace' });
+      }
+      const logsDir = join(this.#dataDir, 'logs');
+      if (existsSync(logsDir)) {
+        desired.set(logsDir, { ws: '', channel: 'diagnostics' });
       }
     }
     for (const client of this.#clients) {
@@ -216,20 +269,20 @@ export class SseHub {
     }
     for (const ws of [...this.#watchedWorkspaces].slice(-8)) {
       if (existsSync(ws)) {
-        desired.set(ws, ws);
+        desired.set(ws, { ws, channel: 'workspace' });
         const agentsDir = join(ws, '.agents');
-        if (existsSync(agentsDir)) desired.set(agentsDir, ws);
+        if (existsSync(agentsDir)) desired.set(agentsDir, { ws, channel: 'workspace' });
         const researchDir = join(ws, 'research');
-        if (existsSync(researchDir)) desired.set(researchDir, ws);
+        if (existsSync(researchDir)) desired.set(researchDir, { ws, channel: 'workspace' });
       }
       if (this.#dataDir) {
         const wsDataDir = getWorkspaceSettingsDir(this.#dataDir, ws);
         if (existsSync(wsDataDir)) {
-          desired.set(wsDataDir, ws);
+          desired.set(wsDataDir, { ws, channel: 'workspace' });
           const wsCfg = readJsonSafe(join(wsDataDir, 'settings.json'), null);
           if (wsCfg?.customRegistryRelPath && typeof wsCfg.customRegistryRelPath === 'string') {
             const customParent = dirname(resolve(ws, wsCfg.customRegistryRelPath));
-            if (existsSync(customParent)) desired.set(customParent, ws);
+            if (existsSync(customParent)) desired.set(customParent, { ws, channel: 'workspace' });
           }
         }
       }
@@ -244,8 +297,8 @@ export class SseHub {
         this.#watchers.delete(dirPath);
       }
     }
-    for (const [dirPath, assocWs] of desired.entries()) {
-      this.#ensureDirWatcher(dirPath, assocWs);
+    for (const [dirPath, meta] of desired.entries()) {
+      this.#ensureDirWatcher(dirPath, meta.ws, { channel: meta.channel });
     }
   }
 
@@ -253,6 +306,10 @@ export class SseHub {
     if (this.#debounceTimer) {
       clearTimeout(this.#debounceTimer);
       this.#debounceTimer = null;
+    }
+    if (this.#diagDebounceTimer) {
+      clearTimeout(this.#diagDebounceTimer);
+      this.#diagDebounceTimer = null;
     }
     for (const watcher of this.#watchers.values()) {
       try {

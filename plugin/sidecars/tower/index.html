@@ -19,16 +19,16 @@
           <span id="reg-rel-badge" class="badge badge-muted hidden"></span>
         </div>
         <div class="header-tools">
-          <span id="version-badge" class="version-chip">v1.11.0</span>
-          <button id="poll-toggle-btn" type="button" class="pill-btn" title="切换实时自动监测">实时监测</button>
-          <button type="button" id="global-ws-btn" class="chip-btn" title="查看跨工作区全局总览与阻塞汇总">
+          <span id="version-badge" class="version-chip">v1.12.0</span>
+          <button id="poll-toggle-btn" type="button" class="pill-btn" title="切换实时自动同步">实时同步</button>
+          <button type="button" id="global-ws-btn" class="chip-btn" title="查看所有项目的运行状态与待处理提醒">
             <svg class="icon sm" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
               <rect x="2" y="2.5" width="5" height="4.5" rx="1" />
               <rect x="9" y="2.5" width="5" height="4.5" rx="1" />
               <rect x="2" y="9" width="5" height="4.5" rx="1" />
               <rect x="9" y="9" width="5" height="4.5" rx="1" />
             </svg>
-            <span id="global-ws-badge" class="badge badge-muted">0 仓</span>
+            <span id="global-ws-badge" class="badge badge-muted">0 项目</span>
           </button>
           <button id="refresh-btn" type="button" class="icon-btn" title="立即刷新台账与会话态" aria-label="立即刷新">
             <svg class="icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -43,13 +43,13 @@
           <span>总览</span><span id="tab-count-overview" class="tab-count tab-count-alert"></span>
         </button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="sessions">
-          <span>执行面</span><span id="tab-count-sessions" class="tab-count"></span>
+          <span>子任务</span><span id="tab-count-sessions" class="tab-count"></span>
         </button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="roadmap">
           <span>路线图</span><span id="tab-count-roadmap" class="tab-count"></span>
         </button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="queue">
-          <span>队列</span><span id="tab-count-queue" class="tab-count"></span>
+          <span>待办</span><span id="tab-count-queue" class="tab-count"></span>
         </button>
         <button type="button" role="tab" aria-selected="false" class="tab" data-tab="raw">
           <span>台账</span>
@@ -66,9 +66,9 @@
         <span id="boot-fallback-msg">看板前端脚本正在初始化...</span>
       </div>
 
-      <section id="global-ws-drawer" class="card global-drawer hidden" aria-label="跨工作区全局总览">
+      <section id="global-ws-drawer" class="card global-drawer hidden" aria-label="所有项目状态">
         <div class="card-head">
-          <h3>跨工作区全局总览</h3>
+          <h3>所有项目运行概览</h3>
           <button type="button" id="close-global-ws-btn" class="btn btn-ghost btn-sm">收起</button>
         </div>
         <div id="global-ws-list" class="stack-sm"></div>
@@ -111,12 +111,12 @@
             <circle class="node" cx="16" cy="46" r="5" />
             <circle class="node" cx="48" cy="46" r="5" />
           </svg>
-          <h3>当前窗口尚未绑定工作区</h3>
-          <p class="muted">请在 Antigravity 中打开一个项目文件夹，或从下方已记录的工作区直接切入。</p>
+          <h3>尚未打开项目文件夹</h3>
+          <p class="muted">请先在 Antigravity 中打开一个项目目录，或从下方最近使用过的项目直接进入。</p>
         </div>
         <div id="unbound-ws-list" class="stack-sm"></div>
         <div class="actions center-actions">
-          <button type="button" id="unbound-open-settings-btn" class="btn btn-ghost btn-sm">打开全局与插件设置</button>
+          <button type="button" id="unbound-open-settings-btn" class="btn btn-ghost btn-sm">打开设置与诊断日志</button>
         </div>
       </section>
 
@@ -133,49 +133,55 @@
             <circle class="node" cx="16" cy="46" r="5" />
             <circle class="node" cx="48" cy="46" r="5" />
           </svg>
-          <h3>尚未为此工作区启用控制塔</h3>
+          <h3>为当前项目开启任务总控</h3>
+          <p class="muted">指定一个主会话负责沟通与验收，将编码、测试等耗时子任务交给后台并行执行。</p>
           <p class="mono-path-pill" id="empty-ws-path"></p>
           <p id="empty-tab-hint" class="hint-accent hidden"></p>
         </div>
 
-        <div class="mode-cards" role="radiogroup" aria-label="台账落点模式">
+        <div class="mode-cards" role="radiogroup" aria-label="台账保存位置">
           <button type="button" role="radio" aria-checked="true" class="mode-card active" data-relpath=".agents/SESSION-REGISTRY.md">
             <div class="mode-card-head">
-              <strong>工作区标准模式</strong>
+              <strong>保存在项目目录</strong>
               <span class="badge badge-ok">推荐</span>
             </div>
-            <span class="item-meta">存于 <code>.agents/SESSION-REGISTRY.md</code>，随项目归档</span>
+            <span class="item-meta">写入 <code>.agents/SESSION-REGISTRY.md</code>，随代码仓库保存</span>
           </button>
           <button type="button" role="radio" aria-checked="false" class="mode-card" data-relpath="@plugin_data/SESSION-REGISTRY.md">
             <div class="mode-card-head">
-              <strong>零侵入托管模式</strong>
-              <span class="badge badge-muted">纯净仓</span>
+              <strong>插件目录独立托管</strong>
+              <span class="badge badge-muted">不改仓库</span>
             </div>
-            <span class="item-meta">存于本机 <code>plugin_data</code>，对当前 Git 仓库零新增文件</span>
+            <span class="item-meta">保存在本机插件数据目录，不在当前 Git 仓库新增文件</span>
           </button>
         </div>
 
+        <label class="inline-check">
+          <input type="checkbox" id="init-lease-enabled" checked />
+          启用独占设备/测试环境防冲突锁（纯代码开发项目可取消勾选）
+        </label>
+
         <details class="adv-fold">
-          <summary>更多自定义台账路径选项</summary>
+          <summary>更多自定义保存路径</summary>
           <div class="adv-fold-body">
-            <label class="field-label" for="init-relpath">选择或指定台账相对路径</label>
+            <label class="field-label" for="init-relpath">选择台账文件路径</label>
             <select id="init-relpath" class="select">
-              <option value=".agents/SESSION-REGISTRY.md">.agents/SESSION-REGISTRY.md（工作区标准）</option>
-              <option value="@plugin_data/SESSION-REGISTRY.md">@plugin_data/SESSION-REGISTRY.md（零侵入托管）</option>
+              <option value=".agents/SESSION-REGISTRY.md">.agents/SESSION-REGISTRY.md</option>
+              <option value="@plugin_data/SESSION-REGISTRY.md">@plugin_data/SESSION-REGISTRY.md</option>
               <option value="research/SESSION-REGISTRY.md">research/SESSION-REGISTRY.md</option>
               <option value="SESSION-REGISTRY.md">SESSION-REGISTRY.md</option>
-              <option value="__custom__">自定义工作区相对路径...</option>
+              <option value="__custom__">自定义相对路径...</option>
             </select>
             <div id="init-custom-wrap" class="form-row hidden">
-              <label class="field-label" for="init-custom-relpath">工作区相对路径（需以 .md 结尾）</label>
+              <label class="field-label" for="init-custom-relpath">项目内相对路径（需以 .md 结尾）</label>
               <input id="init-custom-relpath" class="input" placeholder="例如 docs/SESSION-REGISTRY.md" />
             </div>
           </div>
         </details>
 
         <div class="actions empty-cta-row">
-          <button id="init-registry-btn" type="button" class="btn btn-primary">初始化控制塔台账</button>
-          <button id="copy-bootstrap-empty-btn" type="button" class="btn btn-ghost">复制冷启动引导词</button>
+          <button id="init-registry-btn" type="button" class="btn btn-primary">立即启用</button>
+          <button id="copy-bootstrap-empty-btn" type="button" class="btn btn-ghost">复制总控开场词</button>
           <button id="open-settings-empty-btn" type="button" class="btn btn-ghost">设置</button>
         </div>
       </section>
@@ -184,7 +190,7 @@
       <section id="tab-overview" class="tab-panel hidden">
         <div class="card" id="ctrl-card">
           <div class="card-head">
-            <h3>现役主交流总控</h3>
+            <h3>当前总控会话</h3>
             <div class="actions">
               <span id="ctrl-autonomy-badge" class="badge badge-muted">-</span>
               <span id="ctrl-comp-badge" class="badge">压缩 0 / 5 次</span>
@@ -192,42 +198,42 @@
           </div>
           <div id="ctrl-view" class="kv-grid"></div>
           <div id="ctrl-alert" class="alert hidden">
-            <span id="ctrl-alert-text">当前总控会话已达压缩提醒阈值，可选择换届或本会话忽略。</span>
+            <span id="ctrl-alert-text">当前总控上下文已达压缩提醒线，可新开会话接班或忽略本次提醒。</span>
             <div class="actions">
-              <button id="ctrl-handover-spawn-btn" type="button" class="btn btn-primary btn-sm">一键接班</button>
+              <button id="ctrl-handover-spawn-btn" type="button" class="btn btn-primary btn-sm">新开接班会话</button>
               <button id="ctrl-ignore-handover-btn" type="button" class="btn btn-ghost btn-sm">忽略提醒</button>
             </div>
           </div>
           <div class="card-foot-bar">
             <div class="actions">
-              <button id="jump-ctrl-btn" type="button" class="btn btn-ghost btn-sm">跳转总控</button>
-              <button id="ctrl-learn-btn" type="button" class="btn btn-ghost btn-sm" title="向现役总控发送原生 /learn 指令">发送 /learn</button>
-              <button id="edit-ctrl-btn" type="button" class="btn btn-ghost btn-sm">登记 / 换届</button>
+              <button id="jump-ctrl-btn" type="button" class="btn btn-ghost btn-sm">打开会话</button>
+              <button id="ctrl-quick-boost-btn" type="button" class="btn btn-ghost btn-sm" title="使用 /boost 深度攻坚模式发起专项调研或疑难排障">发起 /boost 攻坚</button>
+              <button id="ctrl-learn-btn" type="button" class="btn btn-ghost btn-sm" title="向总控发送自包含结构化经验复盘指令 ([CT_LEARN_REQUEST])">总结经验</button>
+              <button id="edit-ctrl-btn" type="button" class="btn btn-ghost btn-sm">修改 / 接班</button>
             </div>
             <div class="actions subtle-actions">
-              <button id="copy-ctrl-id-btn" type="button" class="text-btn" title="复制现役总控完整 ID">复制 ID</button>
-              <button id="copy-handover-btn" type="button" class="text-btn" title="复制预填换届交接卡">复制交接卡</button>
+              <button id="copy-ctrl-id-btn" type="button" class="text-btn" title="复制当前总控会话完整 ID">复制 ID</button>
+              <button id="copy-handover-btn" type="button" class="text-btn" title="复制已填好的换届交接说明">复制交接单</button>
             </div>
           </div>
           <form id="ctrl-form" class="subform hidden">
-            <label>现役总控 conversationId <input id="cf-controllerId" class="input" placeholder="输入总控会话 ID" required /></label>
-            <div class="two-col">
-              <label>总控状态
-                <select id="cf-status" class="select">
-                  <option value="ONLINE">ONLINE</option>
-                  <option value="STANDBY">STANDBY</option>
-                  <option value="HANDOVER">HANDOVER</option>
-                </select>
-              </label>
-              <label>常驻模型配置
-                <select id="cf-defaultModel" class="select model-select" data-model-picker="standard"></select>
-                <input id="cf-defaultModel-custom" class="input model-custom-input hidden" placeholder="输入自定义模型名称或 ID" />
-              </label>
+            <label>总控会话 ID <input id="cf-controllerId" class="input" placeholder="输入或粘贴会话 ID" required /></label>
+            <label>运行状态
+              <select id="cf-status" class="select">
+                <option value="ONLINE">在线</option>
+                <option value="STANDBY">待命</option>
+                <option value="HANDOVER">交接中</option>
+              </select>
+            </label>
+            <div class="field-label">
+              <span>使用模型与思考强度</span>
+              <select id="cf-defaultModel" class="select model-select" data-model-picker="standard"></select>
+              <input id="cf-defaultModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
             </div>
-            <label class="inline-check"><input type="checkbox" id="cf-appendHistory" /> 同步追加至第 2 节换届历史表</label>
-            <label>换届原因与产出摘要（勾选追加时生效） <input id="cf-summary" class="input" placeholder="例如：首任入驻 / 第 2 任接班" /></label>
+            <label class="inline-check"><input type="checkbox" id="cf-appendHistory" /> 记录到换届历史表</label>
+            <label>本次接班备注 <input id="cf-summary" class="input" placeholder="例如：首任总控 / 接手第二阶段" /></label>
             <div class="actions">
-              <button type="submit" class="btn btn-primary btn-sm">保存总控配置</button>
+              <button type="submit" class="btn btn-primary btn-sm">保存</button>
               <button type="button" id="cancel-ctrl-btn" class="btn btn-ghost btn-sm">取消</button>
             </div>
           </form>
@@ -235,33 +241,37 @@
 
         <div id="lease-card" class="card">
           <div class="card-head">
-            <h3>独占资源单锁租约</h3>
+            <h3>独占设备与环境锁</h3>
             <div class="actions">
               <span id="lease-status-pill" class="badge">-</span>
-              <button id="edit-lease-btn" type="button" class="btn btn-ghost btn-xs">编辑</button>
-              <button id="release-lease-btn" type="button" class="btn btn-warn btn-xs hidden">释放为 IDLE</button>
+              <button id="edit-lease-btn" type="button" class="btn btn-ghost btn-xs">修改</button>
+              <button id="release-lease-btn" type="button" class="btn btn-warn btn-xs hidden">释放占用</button>
             </div>
           </div>
           <div id="lease-disabled-note" class="info-banner hidden">
-            <span>已关闭独占单锁模式，多路离线任务可直接并行。</span>
-            <button type="button" class="text-btn goto-ws-settings-btn">调整</button>
+            <span>当前项目未启用独占锁，多个后台子任务可直接并行开发。</span>
+            <button type="button" class="text-btn goto-ws-settings-btn">去开启</button>
           </div>
           <div id="lease-active-wrap">
-            <p id="lease-idle-summary" class="muted">当前锁槽位空闲待命，无专职会话占用独占设备或环境。</p>
+            <p id="lease-idle-summary" class="muted">当前空闲，没有子任务正在占用测试设备或共享环境。</p>
+            <div id="lease-slots-list" class="lease-slots-stack hidden"></div>
             <div id="lease-view" class="kv-grid hidden"></div>
             <form id="lease-form" class="subform hidden">
+              <label id="lf-slot-wrap" class="hidden">选择锁槽位
+                <select id="lf-slotIndex" class="select"></select>
+              </label>
               <div class="two-col">
-                <label>锁状态 <input id="lf-lockStatus" class="input" required /></label>
-                <label>持锁会话 <input id="lf-holder" class="input" /></label>
+                <label>占用状态 <input id="lf-lockStatus" class="input" required /></label>
+                <label>占用会话 ID <input id="lf-holder" class="input" /></label>
               </div>
-              <label>独占对象与任务 <input id="lf-resource" class="input" /></label>
+              <label>设备 / 环境说明 <input id="lf-resource" class="input" /></label>
               <div class="two-col">
-                <label>租约起始时间 <input id="lf-since" class="input" /></label>
-                <label>允许操作范围 <input id="lf-scope" class="input" /></label>
+                <label>开始时间 <input id="lf-since" class="input" /></label>
+                <label>注意事项与边界 <input id="lf-scope" class="input" /></label>
               </div>
-              <label>交还解锁判据 <input id="lf-releaseCriteria" class="input" /></label>
+              <label>释放前检查要求 <input id="lf-releaseCriteria" class="input" /></label>
               <div class="actions">
-                <button type="submit" class="btn btn-primary btn-sm">保存租约</button>
+                <button type="submit" class="btn btn-primary btn-sm">保存</button>
                 <button type="button" id="cancel-lease-btn" class="btn btn-ghost btn-sm">取消</button>
               </div>
             </form>
@@ -270,15 +280,15 @@
 
         <div class="card" id="inbox-card">
           <div class="card-head">
-            <h3>零 Token 哨兵收件箱</h3>
-            <span id="inbox-focus-badge" class="badge badge-ok">空闲可唤醒</span>
+            <h3>后台提醒收件箱</h3>
+            <span id="inbox-focus-badge" class="badge badge-ok">可随时提醒</span>
           </div>
           <div class="inbox-toolbar">
             <span id="inbox-counts-badge" class="badge badge-muted">未读 0</span>
             <div class="actions">
-              <button id="sentinel-sweep-btn" type="button" class="btn btn-ghost btn-xs" title="立即执行零 Token 状态巡检">巡检</button>
-              <button id="inbox-deliver-all-btn" type="button" class="btn btn-ghost btn-xs" title="把未读项汇总投递给总控" disabled>投递总控</button>
-              <button id="inbox-ack-all-btn" type="button" class="btn btn-ghost btn-xs hidden">全已读</button>
+              <button id="sentinel-sweep-btn" type="button" class="btn btn-ghost btn-xs" title="立即检查子任务是否有报错、卡死或已完成">立即检查</button>
+              <button id="inbox-deliver-all-btn" type="button" class="btn btn-ghost btn-xs" title="把未读提醒汇总发给总控会话处理" disabled>发给总控</button>
+              <button id="inbox-ack-all-btn" type="button" class="btn btn-ghost btn-xs hidden">全部已读</button>
             </div>
           </div>
           <div id="inbox-list" class="list-stack"></div>
@@ -289,20 +299,20 @@
       <section id="tab-sessions" class="tab-panel hidden">
         <div class="card" id="surfaces-card">
           <div class="card-head">
-            <h3>四执行面概览</h3>
-            <span id="surfaces-summary-badge" class="badge">隐藏面优先</span>
+            <h3>运行中任务统计</h3>
+            <span id="surfaces-summary-badge" class="badge">后台优先</span>
           </div>
           <div id="surfaces-grid" class="surface-grid"></div>
           <div id="sidebar-hint" class="info-banner hidden">
-            <span>顶层会话已达 3 个以上，常规开发建议走 Swarm / Subagent / Workflow 隐藏面防侧栏膨胀。</span>
+            <span>左侧独立聊天窗口已达 3 个以上，常规开发建议交给总控在后台运行，避免侧边栏杂乱。</span>
           </div>
         </div>
 
         <div id="swarm-card" class="card hidden">
           <div class="card-head">
-            <h3>原生 Swarm 集群</h3>
+            <h3>Swarm 后台协作组</h3>
             <div class="actions">
-              <button id="swarm-cleanup-btn" type="button" class="btn btn-warn btn-xs hidden">回收休眠成员</button>
+              <button id="swarm-cleanup-btn" type="button" class="btn btn-warn btn-xs hidden">清理已完成成员</button>
               <span id="swarm-title-badge" class="badge">-</span>
             </div>
           </div>
@@ -312,7 +322,7 @@
 
         <div id="hidden-surfaces-card" class="card hidden">
           <div class="card-head">
-            <h3>Subagent 与 Workflow</h3>
+            <h3>后台子代理与工作流</h3>
             <span id="hidden-surfaces-badge" class="badge badge-muted">0</span>
           </div>
           <div id="subagents-list" class="list-stack"></div>
@@ -321,83 +331,109 @@
 
         <div class="card">
           <div class="card-head">
-            <h3>活跃专职会话</h3>
+            <h3>独立子任务会话</h3>
             <div class="actions">
               <span id="active-count-badge" class="badge badge-muted">0</span>
-              <button id="toggle-session-form-btn" type="button" class="btn btn-ghost btn-xs">手动登记</button>
-              <button id="toggle-dispatch-btn" type="button" class="btn btn-ghost btn-xs">白名单直派</button>
+              <button id="quick-boost-dispatch-btn" type="button" class="btn btn-primary btn-xs">发起 /boost 攻坚</button>
+              <button id="toggle-session-form-btn" type="button" class="btn btn-ghost btn-xs">登记已有会话</button>
+              <button id="toggle-dispatch-btn" type="button" class="btn btn-ghost btn-xs">新建独立会话</button>
             </div>
           </div>
-          <p class="muted hidden" id="dispatch-policy-hint">白名单通道：仅用于需人工盯屏实操、跨多天史诗或明确单开窗口任务。</p>
+          <p class="muted hidden" id="dispatch-policy-hint">适合需要单独盯屏审批、跨多天运行或使用 /boost 深度攻坚的任务；普通开发直接告诉总控即可在后台完成。</p>
+          <div id="df-agentapi-note" class="info-banner hidden">
+            <span>本机未安装可选 CLI 组件 <code>agentapi</code>，填写后点击下方按钮将自动复制完整开场指令供你粘贴到新窗口。</span>
+          </div>
           <form id="dispatch-form" class="subform hidden">
             <input type="hidden" id="df-workstreamId" />
             <div id="df-workstream-note" class="info-banner hidden">
               <span id="df-workstream-text"></span>
               <button type="button" id="df-clear-ws-btn" class="btn btn-ghost btn-xs">取消关联</button>
             </div>
-            <label>任务主题 / 标题 <input id="df-topic" class="input" placeholder="例如：M2 协议解析修复" required /></label>
+            <div class="field-label">
+              <span>执行模式</span>
+              <div id="df-mode-pills" class="mode-pills" role="group" aria-label="任务执行模式">
+                <button type="button" class="mode-pill active" data-slash="">常规任务</button>
+                <button type="button" class="mode-pill" data-slash="/plan">/plan 先规划</button>
+                <button type="button" class="mode-pill" data-slash="/boost">/boost 深度攻坚</button>
+                <button type="button" class="mode-pill" data-slash="/teamwork">/teamwork 协作</button>
+                <button type="button" class="mode-pill" data-slash="/goal">/goal 持续推进</button>
+              </div>
+            </div>
+            <div id="df-slash-mode-wrap" class="field-label hidden">
+              <span>斜杠命令生效通道</span>
+              <select id="df-dispatch-mode" class="select">
+                <option value="controller_boost">总控内执行（无人值守后台真 Boost 推荐）</option>
+                <option value="draft_window">独立窗口空白预建（打开后手选 / 芯片）</option>
+              </select>
+            </div>
+            <div id="df-boost-banner" class="info-banner hidden">
+              <span id="df-boost-banner-text">公开 API 不支持通过纯文本自动点亮 / 芯片（常规工具、MCP 与 read_file 加载 SKILL.md 100% 正常可用）。推荐选择「总控内执行」无人值守直派，或「独立窗口空白预建」后输入 / 点选对应芯片粘贴发送。</span>
+            </div>
+            <label>任务标题 <input id="df-topic" class="input" placeholder="例如：深度攻坚某模块底层崩溃根因" required /></label>
+            <div class="field-label">
+              <span>使用模型与思考强度</span>
+              <select id="df-model" class="select model-select" data-model-picker="standard"></select>
+              <input id="df-model-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+            </div>
             <div class="two-col">
-              <label>选定模型
-                <select id="df-model" class="select model-select" data-model-picker="standard"></select>
-                <input id="df-model-custom" class="input model-custom-input hidden" placeholder="输入自定义模型名称或 ID" />
-              </label>
-              <label>斜杠前缀
+              <label>启动命令
                 <select id="df-slash" class="select">
-                  <option value="">无（标准专职任务）</option>
-                  <option value="/plan">/plan（先规划后执行）</option>
-                  <option value="/boost">/boost（深度多角度攻坚）</option>
-                  <option value="/teamwork">/teamwork（跨多天长程工程）</option>
-                  <option value="/goal">/goal（长程目标驱动）</option>
+                  <option value="">不附加命令</option>
+                  <option value="/plan">/plan</option>
+                  <option value="/boost">/boost</option>
+                  <option value="/teamwork">/teamwork</option>
+                  <option value="/goal">/goal</option>
+                </select>
+              </label>
+              <label id="df-lock-wrap">设备 / 环境锁
+                <select id="df-lock" class="select">
+                  <option value="纯离线无锁">纯离线无锁</option>
+                  <option value="持独占锁">申请占用独占锁</option>
                 </select>
               </label>
             </div>
-            <label id="df-lock-wrap">资源锁状态
-              <select id="df-lock" class="select">
-                <option value="纯离线无锁">纯离线无锁（严禁碰独占资源）</option>
-                <option value="持独占锁">持独占锁（确认当前 IDLE 后授予）</option>
-              </select>
-            </label>
-            <label>目标、可证伪判据与必读锚点
-              <textarea id="df-prompt" class="input textarea-sm" placeholder="写明唯一目标、验证命令与相关路径，自动内嵌双向汇报锚点" required></textarea>
+            <label>任务目标与验收要求
+              <textarea id="df-prompt" class="input textarea-sm" placeholder="写清要改什么、涉及哪些文件、跑什么测试命令算完成" required></textarea>
             </label>
             <div class="actions">
-              <button type="submit" class="btn btn-primary btn-sm">拉起并入账</button>
-              <button type="button" id="df-copy-btn" class="btn btn-ghost btn-sm">复制开场词</button>
+              <button type="submit" id="df-submit-btn" class="btn btn-primary btn-sm">创建并登记</button>
+              <button type="button" id="df-copy-btn" class="btn btn-ghost btn-sm">仅复制提示词</button>
             </div>
           </form>
 
           <form id="session-form" class="subform hidden">
             <div class="two-col">
               <label>会话 ID <input id="sf-id" class="input" required /></label>
-              <label>当前状态
+              <label>运行状态
                 <select id="sf-status" class="select">
-                  <option value="ACTIVE">ACTIVE</option>
-                  <option value="PAUSED">PAUSED</option>
-                  <option value="BLOCKED">BLOCKED</option>
-                  <option value="DONE">DONE</option>
+                  <option value="ACTIVE">进行中</option>
+                  <option value="PAUSED">已暂停</option>
+                  <option value="BLOCKED">受阻</option>
+                  <option value="DONE">已完成</option>
                 </select>
               </label>
             </div>
-            <label>任务编号 / 主题 <input id="sf-topic" class="input" required /></label>
-            <div class="two-col">
-              <label>模型与工具
-                <select id="sf-modelTool" class="select model-select" data-model-picker="standard"></select>
-                <input id="sf-modelTool-custom" class="input model-custom-input hidden" placeholder="例如 Orchestrator (Neon Extra High) + /plan" />
-              </label>
-              <label>资源锁状态 <input id="sf-lockStatus" class="input" value="纯离线无锁" /></label>
+            <label>任务标题 <input id="sf-topic" class="input" required /></label>
+            <div class="field-label">
+              <span>使用模型与思考强度</span>
+              <select id="sf-modelTool" class="select model-select" data-model-picker="standard"></select>
+              <input id="sf-modelTool-custom" class="input model-custom-input hidden" placeholder="输入模型或工具备注" />
             </div>
-            <label>工作目录与日志路径 <input id="sf-paths" class="input" value="-" /></label>
+            <div class="two-col">
+              <label>占用锁说明 <input id="sf-lockStatus" class="input" value="纯离线无锁" /></label>
+              <label>涉及目录或备注 <input id="sf-paths" class="input" value="-" /></label>
+            </div>
             <div class="actions">
-              <button type="submit" class="btn btn-primary btn-sm">入账活跃表</button>
+              <button type="submit" class="btn btn-primary btn-sm">保存登记</button>
               <button type="button" id="cancel-session-form-btn" class="btn btn-ghost btn-sm">取消</button>
             </div>
           </form>
 
           <form id="archive-form" class="subform hidden">
             <input type="hidden" id="af-convId" />
-            <div class="divider-label" id="af-title">归档专职会话至里程碑</div>
-            <label>归档里程碑标题 <input id="af-milestone" class="input" required /></label>
-            <label>核心产出与验证摘要 <input id="af-summary" class="input" value="已完成验证并收口" required /></label>
+            <div class="divider-label" id="af-title">将已完成会话移入历史记录</div>
+            <label>完成标题 <input id="af-milestone" class="input" required /></label>
+            <label>完成结果摘要 <input id="af-summary" class="input" value="已完成验证并收口" required /></label>
             <div class="actions">
               <button type="submit" class="btn btn-warn btn-sm">确认归档</button>
               <button type="button" id="cancel-archive-form-btn" class="btn btn-ghost btn-sm">取消</button>
@@ -407,26 +443,44 @@
           <div id="active-sessions-list" class="list-stack"></div>
         </div>
 
+        <div id="boost-radar-card" class="card">
+          <div class="card-head">
+            <h3>本项目 /boost 深度攻坚追踪</h3>
+            <div class="actions">
+              <span id="boost-radar-badge" class="badge badge-muted">0</span>
+              <button id="boost-discover-btn" type="button" class="btn btn-ghost btn-xs">扫描刷新</button>
+            </div>
+          </div>
+          <p class="muted" id="boost-radar-hint">自动发现本项目近期 /boost 会话（含手动新开或分叉窗口），支持一键提取核心结论汇回当前总控。</p>
+          <div id="boost-radar-list" class="list-stack">
+            <p class="empty-inline">点击「扫描刷新」查看本项目近期 /boost 深度攻坚会话</p>
+          </div>
+          <form id="boost-manual-relay-form" class="inline-row boost-manual-row">
+            <input id="boost-manual-id" class="input" placeholder="粘贴任意 /boost 会话 ID（至少 8 位）一键汇回总控" />
+            <button type="submit" id="boost-manual-relay-btn" class="btn btn-ghost btn-sm">提取汇回</button>
+          </form>
+        </div>
+
         <div class="card">
           <div class="search-probe-row">
             <svg class="icon sm search-probe-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="7" cy="7" r="4.25" />
               <path d="m10.25 10.25 3.25 3.25" />
             </svg>
-            <input id="probe-id-input" class="probe-inline-input" placeholder="输入会话 ID 或 8 位前缀速查尾步并入账..." aria-label="裸 ID 尾步探针" />
-            <button id="probe-btn" type="button" class="btn btn-ghost btn-xs">探查</button>
+            <input id="probe-id-input" class="probe-inline-input" placeholder="输入会话 ID 或前 8 位查询运行进度..." aria-label="查询会话进度" />
+            <button id="probe-btn" type="button" class="btn btn-ghost btn-xs">查询</button>
           </div>
           <div id="probe-result" class="probe-box hidden"></div>
         </div>
 
         <details id="archived-fold" class="card card-fold">
           <summary class="card-fold-head">
-            <span>近期已归档里程碑</span>
+            <span>已完成历史记录</span>
             <span id="archived-count-badge" class="badge badge-muted">0</span>
           </summary>
           <div id="archive-rollover-bar" class="info-banner hidden">
             <span id="archive-rollover-text"></span>
-            <button type="button" id="rollover-archive-btn" class="btn btn-ghost btn-xs">滚动瘦身台账</button>
+            <button type="button" id="rollover-archive-btn" class="btn btn-ghost btn-xs">拆分旧归档</button>
           </div>
           <div id="archived-sessions-list" class="list-stack fold-content"></div>
         </details>
@@ -436,115 +490,114 @@
       <section id="tab-roadmap" class="tab-panel hidden">
         <div id="rm-empty" class="card">
           <div class="card-head">
-            <h3>三层长期项目路线图</h3>
-            <span class="badge badge-muted">按需启用</span>
+            <h3>项目路线图</h3>
+            <span class="badge badge-muted">可选功能</span>
           </div>
-          <p class="muted">小型任务无需开启。大型跨阶段项目启用后自动建立 L1 战略北极星（ROADMAP.md）与 L2 分支依赖图（roadmap.json），支持就绪解锁与文件所有权冲突预警。</p>
+          <p class="muted">日常小任务无需开启。跨多天的大项目开启后，可拆分阶段目标与子任务依赖关系，并在多个任务同时改同一目录时提前预警。</p>
           <div class="actions">
-            <button id="rm-init-ws-btn" type="button" class="btn btn-primary btn-sm">初始化路线图 (.agents/)</button>
-            <button id="rm-init-managed-btn" type="button" class="btn btn-ghost btn-sm">零侵入托管 (@plugin_data/)</button>
+            <button id="rm-init-ws-btn" type="button" class="btn btn-primary btn-sm">在项目目录创建</button>
+            <button id="rm-init-managed-btn" type="button" class="btn btn-ghost btn-sm">插件独立托管</button>
           </div>
         </div>
 
         <div id="rm-body" class="stack-md hidden">
           <div class="card">
             <div class="card-head">
-              <h3>L1 北极星与阶段里程碑</h3>
+              <h3>项目总目标与阶段</h3>
               <div class="actions">
                 <span id="rm-storage-badge" class="badge badge-muted">-</span>
-                <button id="rm-toggle-l1-btn" type="button" class="btn btn-ghost btn-xs">编辑 L1</button>
-                <button id="rm-toggle-ms-form-btn" type="button" class="btn btn-ghost btn-xs">+ 里程碑</button>
+                <button id="rm-toggle-l1-btn" type="button" class="btn btn-ghost btn-xs">编辑总目标</button>
+                <button id="rm-toggle-ms-form-btn" type="button" class="btn btn-ghost btn-xs">+ 新增阶段</button>
               </div>
             </div>
             <div id="rm-milestones-list" class="list-stack"></div>
             <div id="rm-l1-wrap" class="subform hidden">
               <textarea id="rm-l1-editor" class="editor editor-md" spellcheck="false"></textarea>
               <div class="actions">
-                <button id="rm-l1-save-btn" type="button" class="btn btn-primary btn-sm">保存 L1 北极星</button>
+                <button id="rm-l1-save-btn" type="button" class="btn btn-primary btn-sm">保存总目标文档</button>
               </div>
             </div>
             <form id="rm-ms-form" class="subform hidden">
               <div class="two-col">
-                <label>里程碑 ID <input id="rms-id" class="input" placeholder="如 M2" required /></label>
+                <label>阶段编号 <input id="rms-id" class="input" placeholder="如 M2" required /></label>
                 <label>状态
                   <select id="rms-status" class="select">
-                    <option value="planned">planned</option>
-                    <option value="active">active</option>
-                    <option value="done">done</option>
+                    <option value="planned">待开始</option>
+                    <option value="active">进行中</option>
+                    <option value="done">已完成</option>
                   </select>
                 </label>
               </div>
-              <label>标题 <input id="rms-title" class="input" placeholder="阶段目标简述" required /></label>
-              <label>验收定义 (DoD) <input id="rms-dod" class="input" placeholder="客观验收标准" /></label>
+              <label>阶段名称 <input id="rms-title" class="input" placeholder="阶段目标简述" required /></label>
+              <label>完成标准 <input id="rms-dod" class="input" placeholder="满足什么条件算本阶段完成" /></label>
               <div class="actions">
-                <button type="submit" class="btn btn-primary btn-sm">保存里程碑</button>
+                <button type="submit" class="btn btn-primary btn-sm">保存阶段</button>
                 <button type="button" id="rm-ms-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
               </div>
             </form>
           </div>
 
           <div id="rm-overlap-banner" class="alert hidden">
-            <span id="rm-overlap-text">检测到并行分支文件所有权边界存在重叠，请调整路径归属或改为串行依赖。</span>
+            <span id="rm-overlap-text">检测到两个并行子任务负责同一批文件，请调整目录范围或添加先后依赖以防代码覆盖冲突。</span>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h3>L2 分支依赖就绪树</h3>
+              <h3>子任务拆解与依赖</h3>
               <div class="actions">
                 <span id="rm-nodes-badge" class="badge badge-muted">0</span>
-                <button id="rm-toggle-node-form-btn" type="button" class="btn btn-primary btn-xs">+ 新增分支</button>
+                <button id="rm-toggle-node-form-btn" type="button" class="btn btn-primary btn-xs">+ 新增子任务</button>
               </div>
             </div>
             <form id="rm-node-form" class="subform hidden">
               <input type="hidden" id="rnf-originalId" />
               <div class="two-col">
-                <label>分支 ID <input id="rnf-id" class="input" placeholder="如 W1" required /></label>
-                <label>归属里程碑 <input id="rnf-milestoneId" class="input" value="M1" /></label>
+                <label>子任务编号 <input id="rnf-id" class="input" placeholder="如 W1" required /></label>
+                <label>所属阶段 <input id="rnf-milestoneId" class="input" value="M1" /></label>
               </div>
-              <label>分支目标标题 <input id="rnf-title" class="input" placeholder="一句话明确该分支唯一交付目标" required /></label>
+              <label>子任务目标 <input id="rnf-title" class="input" placeholder="一句话写明本任务要交付的内容" required /></label>
               <div class="two-col">
-                <label>所属史诗/子线 <input id="rnf-epic" class="input" value="Core" /></label>
+                <label>所属模块 <input id="rnf-epic" class="input" value="Core" /></label>
                 <label>当前状态
                   <select id="rnf-status" class="select">
-                    <option value="planned">planned (自动算就绪)</option>
-                    <option value="active">active (推进中)</option>
-                    <option value="verified">verified (已验)</option>
-                    <option value="done">done (已结项)</option>
+                    <option value="planned">待开始</option>
+                    <option value="active">进行中</option>
+                    <option value="verified">已验证</option>
+                    <option value="done">已完成</option>
                   </select>
                 </label>
               </div>
               <div class="two-col">
-                <label>物理隔离档位
+                <label>代码目录隔离
                   <select id="rnf-isolation" class="select">
-                    <option value="share">share (独立工作树)</option>
-                    <option value="branch">branch (独立克隆)</option>
-                    <option value="inherit">inherit (共享目录)</option>
+                    <option value="share">独立工作树</option>
+                    <option value="branch">独立分支克隆</option>
+                    <option value="inherit">共享当前目录</option>
                   </select>
                 </label>
-                <label>协作拓扑协议
+                <label>协作方式
                   <select id="rnf-collaboration" class="select">
-                    <option value="swarm_channel">Swarm 频道直聊</option>
-                    <option value="workflow_pipeline">Workflow 流水线</option>
-                    <option value="handoff_file">契约文件接力</option>
-                    <option value="solo">独立单线</option>
+                    <option value="swarm_channel">Swarm 组内沟通</option>
+                    <option value="workflow_pipeline">工作流串联</option>
+                    <option value="handoff_file">交接文件传递</option>
+                    <option value="solo">独立完成</option>
                   </select>
                 </label>
               </div>
-              <label>前置依赖 ID（逗号分隔，如 W1, W2）
-                <input id="rnf-dependsOn" class="input" placeholder="无前置依赖则留空" />
+              <label>前置依赖编号（逗号分隔，无则留空）
+                <input id="rnf-dependsOn" class="input" placeholder="例如 W1, W2" />
               </label>
-              <label>文件所有权边界 Ownership Map（逗号分隔目录/文件）
+              <label>负责修改的目录或文件（逗号分隔，用于防冲突检查）
                 <input id="rnf-ownership" class="input" placeholder="例如 src/auth/, tests/auth/" />
               </label>
-              <div class="two-col">
-                <label>建议模型
-                  <select id="rnf-model" class="select model-select" data-model-picker="standard"></select>
-                  <input id="rnf-model-custom" class="input model-custom-input hidden" placeholder="输入自定义建议模型" />
-                </label>
-                <label>客观验收命令 <input id="rnf-acceptance" class="input" placeholder="如 npm test" /></label>
+              <div class="field-label">
+                <span>使用模型与思考强度</span>
+                <select id="rnf-model" class="select model-select" data-model-picker="standard"></select>
+                <input id="rnf-model-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
               </div>
+              <label>验收测试命令 <input id="rnf-acceptance" class="input" placeholder="如 npm test" /></label>
               <div class="actions">
-                <button type="submit" class="btn btn-primary btn-sm">保存分支节点</button>
+                <button type="submit" class="btn btn-primary btn-sm">保存子任务</button>
                 <button type="button" id="rm-node-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
               </div>
             </form>
@@ -557,32 +610,32 @@
       <section id="tab-queue" class="tab-panel hidden">
         <div class="card">
           <div class="card-head">
-            <h3 id="queue-form-title">待调度任务队列</h3>
+            <h3 id="queue-form-title">待办任务列表</h3>
             <div class="actions">
               <span id="queue-count-badge" class="badge badge-muted">0</span>
-              <button type="button" id="toggle-queue-form-btn" class="btn btn-primary btn-xs">+ 新增任务</button>
+              <button type="button" id="toggle-queue-form-btn" class="btn btn-primary btn-xs">+ 新增待办</button>
             </div>
           </div>
           <form id="queue-form" class="subform hidden">
             <input type="hidden" id="qf-originalId" />
             <div class="two-col">
-              <label>任务编号 <input id="qf-id" class="input" placeholder="例如 T1" required /></label>
-              <label>调度状态
+              <label>编号 <input id="qf-id" class="input" placeholder="例如 T1" required /></label>
+              <label>状态
                 <select id="qf-status" class="select">
-                  <option value="QUEUED">QUEUED</option>
-                  <option value="RUNNING">RUNNING</option>
-                  <option value="BLOCKED">BLOCKED</option>
-                  <option value="DONE">DONE</option>
+                  <option value="QUEUED">排队中</option>
+                  <option value="RUNNING">进行中</option>
+                  <option value="BLOCKED">受阻</option>
+                  <option value="DONE">已完成</option>
                 </select>
               </label>
             </div>
-            <label>模块 / 问题简述 <input id="qf-summary" class="input" placeholder="一句话明确唯一目标" required /></label>
-            <label>建议路线与模型
+            <label>任务内容 <input id="qf-summary" class="input" placeholder="一句话说明要做什么" required /></label>
+            <label>任务类型
               <select id="qf-route" class="select model-select" data-model-picker="route"></select>
-              <input id="qf-route-custom" class="input model-custom-input hidden" placeholder="例如 L2 Orchestrator (Neon Extra High)" />
+              <input id="qf-route-custom" class="input model-custom-input hidden" placeholder="输入自定义类型或模型备注" />
             </label>
             <div class="actions">
-              <button type="submit" class="btn btn-primary btn-sm">保存任务</button>
+              <button type="submit" class="btn btn-primary btn-sm">保存</button>
               <button type="button" id="qf-reset-btn" class="btn btn-ghost btn-sm">收起</button>
             </div>
           </form>
@@ -594,24 +647,24 @@
       <section id="tab-raw" class="tab-panel hidden">
         <div class="card">
           <div class="card-head">
-            <h3>标准调度提示词模板</h3>
-            <span id="tpl-source-badge" class="badge badge-muted">builtin</span>
+            <h3>常用提示词模板</h3>
+            <span id="tpl-source-badge" class="badge badge-muted">默认</span>
           </div>
           <div class="actions-grid">
-            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="bootstrapPrompt">冷启动引导词</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="copy-handover-raw-btn">预填换届交接卡</button>
-            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="dispatchOfflineTemplate">模板 A 离线派单</button>
-            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="dispatchGrantTemplate">模板 B 原位授锁</button>
-            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="domainLeadTemplate">模板 C 域分总控</button>
-            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="handoffContractTemplate">模板 D 接力契约</button>
+            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="bootstrapPrompt">总控开场引导词</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="copy-handover-raw-btn">换届交接说明</button>
+            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="dispatchOfflineTemplate">纯离线子任务词</button>
+            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="dispatchGrantTemplate">移交设备锁提示词</button>
+            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="domainLeadTemplate">子模块负责人词</button>
+            <button type="button" class="btn btn-ghost btn-sm copy-tpl" data-tpl="handoffContractTemplate">上下游交接单模板</button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h3>SESSION-REGISTRY.md 源文件</h3>
+            <h3>台账 Markdown 源文件</h3>
             <div class="actions">
-              <button type="button" id="rollover-archive-raw-btn" class="btn btn-ghost btn-xs hidden">滚动历史归档</button>
+              <button type="button" id="rollover-archive-raw-btn" class="btn btn-ghost btn-xs hidden">拆分旧归档</button>
               <span id="raw-hash-badge" class="badge badge-muted">-</span>
             </div>
           </div>
@@ -627,120 +680,138 @@
       <section id="tab-settings" class="tab-panel hidden">
         <div class="segmented" role="tablist" data-active-idx="0">
           <span class="seg-ink-pill" aria-hidden="true"></span>
-          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-scope="plugin">插件运行</button>
-          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-scope="global">全局策略</button>
-          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-scope="workspace">当前工作区</button>
+          <button type="button" role="tab" aria-selected="true" class="seg-btn active" data-scope="plugin">运行与日志</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-scope="global">模型与规则</button>
+          <button type="button" role="tab" aria-selected="false" class="seg-btn" data-scope="workspace">当前项目</button>
         </div>
 
         <!-- Scope 1: Plugin Settings -->
         <div id="settings-scope-plugin" class="settings-scope">
           <div class="card">
             <div class="card-head">
-              <h3>看板与底层 Hook 引擎</h3>
-              <span class="badge badge-muted">plugin-settings.json</span>
+              <h3>看板运行与保护设置</h3>
+              <span class="badge badge-muted">本机生效</span>
             </div>
             <form id="plugin-settings-form" class="subform no-top-line">
               <div class="switch-row">
                 <div>
-                  <strong>自动实时监测</strong>
-                  <div class="item-meta">SSE 实时流推送与低功耗兜底轮询</div>
+                  <strong>自动实时同步</strong>
+                  <div class="item-meta">台账与子任务状态变化时自动刷新页面</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="ps-livePollEnabled" /><span></span></label>
               </div>
               <div class="switch-row">
                 <div>
-                  <strong>顶部待办 / 换届横幅</strong>
-                  <div class="item-meta">存在待拍板决策或达换届阈值时顶部提醒</div>
+                  <strong>顶部重要提醒横幅</strong>
+                  <div class="item-meta">有紧急阻塞或达到换届提醒线时在页面顶部提示</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="ps-attentionBannerEnabled" /><span></span></label>
               </div>
               <div class="switch-row">
                 <div>
-                  <strong>零 Token 后台哨兵</strong>
-                  <div class="item-meta">本地巡检报错、卡死与高压缩写入信箱</div>
+                  <strong>后台自动检查异常与卡死</strong>
+                  <div class="item-meta">不消耗模型额度，在本地检测子任务报错、超时与压缩次数</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="ps-sentinelEnabled" /><span></span></label>
               </div>
               <div class="switch-row">
                 <div>
-                  <strong>双角色 Hook 与 Stop 兜底回执</strong>
-                  <div class="item-meta">向专职会话注入锁边界并在停稳漏报时汇总补投</div>
+                  <strong>子任务边界提醒与自动完工回执</strong>
+                  <div class="item-meta">子任务启动时自动提醒权限边界，跑完忘记汇报时自动补发通知</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="ps-dualRoleHookEnabled" /><span></span></label>
               </div>
-              <label>PreToolUse 台账写保护力度
+              <div class="switch-row">
+                <div>
+                  <strong>记录详细调试日志</strong>
+                  <div class="item-meta">遇到问题需要反馈排查时开启，记录完整设置与状态变更动作</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="ps-logVerbose" /><span></span></label>
+              </div>
+              <label>防止子任务误改台账
                 <select id="ps-registryWriteGuard" class="select">
-                  <option value="ask">ask（非总控改写台账时询问确认，推荐）</option>
-                  <option value="deny">deny（硬拦截非总控直接修改台账）</option>
-                  <option value="off">off（关闭写保护）</option>
+                  <option value="ask">修改前询问确认</option>
+                  <option value="deny">直接拦截禁止修改</option>
+                  <option value="off">不限制</option>
                 </select>
+                <span class="field-hint">默认在非总控会话尝试修改 SESSION-REGISTRY.md 时弹窗确认，防止并行子任务写乱总账。</span>
               </label>
 
               <details class="adv-fold">
-                <summary>高级轮询、速查与哨兵时间阈值</summary>
+                <summary>高级时间间隔与查询参数</summary>
                 <div class="adv-fold-body">
                   <div class="switch-row">
                     <div>
-                      <strong>Stop 漏报自动补投开关</strong>
-                      <div class="item-meta">单独控制专职会话停稳回执补报</div>
+                      <strong>子任务跑停自动补发回执</strong>
+                      <div class="item-meta">单独控制 Stop 钩子的自动回执补发</div>
                     </div>
                     <label class="switch"><input type="checkbox" id="ps-stopHookReportEnabled" /><span></span></label>
                   </div>
                   <div class="two-col">
-                    <label>兜底轮询间隔（秒）
+                    <label>备用刷新间隔（秒）
                       <input type="number" min="2" max="60" id="ps-livePollIntervalSec" class="input" />
                     </label>
-                    <label>UI 动效模式
+                    <label>界面动画效果
                       <select id="ps-uiMotion" class="select">
-                        <option value="standard">标准微动效</option>
-                        <option value="reduced">减弱动效</option>
+                        <option value="standard">标准过渡</option>
+                        <option value="reduced">减少动画</option>
                       </select>
                     </label>
                   </div>
                   <div class="two-col">
-                    <label>哨兵巡检间隔（秒）
+                    <label>后台检查间隔（秒）
                       <input type="number" min="5" max="300" id="ps-sentinelIntervalSec" class="input" />
                     </label>
-                    <label>焦点防打扰窗口（秒）
+                    <label>聊天免打扰时间（秒）
                       <input type="number" min="30" max="900" id="ps-focusCooldownSec" class="input" />
                     </label>
                   </div>
                   <div class="two-col">
-                    <label>卡死告警阈值（分钟）
+                    <label>判定卡死分钟数
                       <input type="number" min="5" max="120" id="ps-stuckThresholdMin" class="input" />
                     </label>
-                    <label>单条最多提取 ID 数
+                    <label>单次最多识别会话 ID 数
                       <input type="number" min="1" max="20" id="ps-maxLookupCandidates" class="input" />
                     </label>
                   </div>
-                  <label>ID 速查最大字符长
+                  <label>识别会话 ID 的输入长度上限
                     <input type="number" min="100" max="10000" id="ps-maxLookupInputLength" class="input" />
                   </label>
                 </div>
               </details>
 
               <div class="actions">
-                <button type="submit" class="btn btn-primary btn-sm">保存插件设置</button>
+                <button type="submit" class="btn btn-primary btn-sm">保存运行设置</button>
                 <button type="button" id="ps-reset-btn" class="btn btn-ghost btn-sm">恢复默认</button>
-                <button type="button" id="clear-cache-btn" class="btn btn-warn btn-sm">清缓存</button>
+                <button type="button" id="clear-cache-btn" class="btn btn-warn btn-sm">清理缓存</button>
               </div>
             </form>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <h3>黑匣子飞行诊断日志</h3>
+              <h3>运行日志与问题反馈</h3>
               <span id="diag-health-badge" class="badge badge-muted">未加载</span>
             </div>
-            <p class="muted" id="diag-stats">记录异常、慢调用与写保护拦截（已脱敏）。</p>
-            <div class="inline-row">
+            <p class="muted" id="diag-stats">自动抹除个人路径、内网 IP 与令牌，方便排查与反馈问题。</p>
+            <div class="actions">
+              <button type="button" id="diag-copy-report-btn" class="btn btn-primary btn-sm" title="生成已脱敏的环境与日志 Markdown 报告，可直接粘贴到论坛或 GitHub Issue">复制反馈诊断包</button>
+              <button type="button" id="diag-export-btn" class="btn btn-ghost btn-sm" title="下载脱敏诊断 JSON 文件">导出日志</button>
+              <button type="button" id="diag-refresh-btn" class="btn btn-ghost btn-sm">刷新</button>
+              <button type="button" id="diag-clear-btn" class="btn btn-warn btn-sm">清空</button>
+            </div>
+            <div class="two-col">
               <select id="diag-level-filter" class="select" aria-label="日志级别筛选">
                 <option value="">全部级别</option>
                 <option value="warn_or_error">仅警告与错误</option>
                 <option value="error">仅错误</option>
               </select>
-              <button type="button" id="diag-refresh-btn" class="btn btn-ghost btn-sm">刷新</button>
-              <button type="button" id="diag-clear-btn" class="btn btn-warn btn-sm">清空</button>
+              <select id="diag-source-filter" class="select" aria-label="日志来源筛选">
+                <option value="">全部模块</option>
+                <option value="hook">钩子脚本</option>
+                <option value="sidecar">看板服务</option>
+                <option value="release">版本安装</option>
+              </select>
             </div>
             <div id="diag-events-list" class="diag-list"></div>
           </div>
@@ -750,117 +821,136 @@
         <div id="settings-scope-global" class="settings-scope hidden">
           <div class="card">
             <div class="card-head">
-              <h3>全局分层路由与代决策</h3>
-              <span class="badge badge-muted">global-settings.json</span>
+              <h3>模型选择、思考强度与协作规则</h3>
+              <span class="badge badge-muted">全局默认</span>
             </div>
-            <p class="muted" id="host-perm-summary">读取宿主权限配置中...</p>
+            <p class="muted" id="host-perm-summary">正在读取宿主会话权限配置...</p>
             <form id="global-settings-form" class="subform no-top-line">
-              <div class="two-col">
-                <label>L0 常驻总控
-                  <select id="gs-l0ControllerModel" class="select model-select" data-model-picker="standard"></select>
-                  <input id="gs-l0ControllerModel-custom" class="input model-custom-input hidden" placeholder="输入 L0 自定义模型" />
-                </label>
-                <label>L1 轻量扫描
-                  <select id="gs-l1LightModel" class="select model-select" data-model-picker="standard"></select>
-                  <input id="gs-l1LightModel-custom" class="input model-custom-input hidden" placeholder="输入 L1 自定义模型" />
-                </label>
-                <label>L2 常规开发
-                  <select id="gs-l2StandardModel" class="select model-select" data-model-picker="standard"></select>
-                  <input id="gs-l2StandardModel-custom" class="input model-custom-input hidden" placeholder="输入 L2 自定义模型" />
-                </label>
-                <label>L3 疑难攻坚
-                  <select id="gs-l3DeepModel" class="select model-select" data-model-picker="standard"></select>
-                  <input id="gs-l3DeepModel-custom" class="input model-custom-input hidden" placeholder="输入 L3 自定义模型" />
-                </label>
+              <div class="field-label">
+                <span>总控会话（模型 + 思考强度）</span>
+                <select id="gs-l0ControllerModel" class="select model-select" data-model-picker="standard"></select>
+                <input id="gs-l0ControllerModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">常驻主窗口沟通拆解，推荐单模型减少切换开销。</span>
               </div>
-              <label>L4 集成发布
+              <div class="field-label">
+                <span>只读速查（模型 + 思考强度）</span>
+                <select id="gs-l1LightModel" class="select model-select" data-model-picker="standard"></select>
+                <input id="gs-l1LightModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">用于代码搜索、阅读日志与整理资料。</span>
+              </div>
+              <div class="field-label">
+                <span>常规开发（模型 + 思考强度）</span>
+                <select id="gs-l2StandardModel" class="select model-select" data-model-picker="standard"></select>
+                <input id="gs-l2StandardModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">主力功能开发、修 Bug 与编写测试。</span>
+              </div>
+              <div class="field-label">
+                <span>疑难攻坚（模型 + 思考强度）</span>
+                <select id="gs-l3DeepModel" class="select model-select" data-model-picker="standard"></select>
+                <input id="gs-l3DeepModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">复杂底层排障与跨模块深度重构。</span>
+              </div>
+              <div class="field-label">
+                <span>深度攻坚 /boost（模型 + 思考强度）</span>
+                <select id="gs-boostModel" class="select model-select" data-model-picker="standard"></select>
+                <input id="gs-boostModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">用于 /boost 深度源码审计、架构调研与独立证伪复核，默认推荐 Gemini 4 Neon / 超高，可按需切 Carbon。</span>
+              </div>
+              <div class="field-label">
+                <span>集成验收（模型 + 思考强度）</span>
                 <select id="gs-l4IntegrationModel" class="select model-select" data-model-picker="standard"></select>
-                <input id="gs-l4IntegrationModel-custom" class="input model-custom-input hidden" placeholder="输入 L4 自定义模型" />
-              </label>
+                <input id="gs-l4IntegrationModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                <span class="field-hint">多分支代码合并、全量回归测试与发版检查。</span>
+              </div>
               <div class="two-col">
-                <label>总控默认代决策档位
+                <label>总控代为拍板程度
                   <select id="gs-decisionAutonomy" class="select">
                     <option value="inherit">跟随宿主会话权限</option>
-                    <option value="balanced">均衡档（分叉请示）</option>
-                    <option value="autonomous">高自主档</option>
-                    <option value="strict">严格档</option>
+                    <option value="balanced">均衡模式</option>
+                    <option value="autonomous">高自主模式</option>
+                    <option value="strict">严格请示模式</option>
                   </select>
+                  <span class="field-hint">均衡模式下常规细节由总控自决，遇架构分叉或改需求再请示你。</span>
                 </label>
-                <label>自动学习模式
+                <label>经验自动沉淀提醒
                   <select id="gs-autoLearnMode" class="select">
-                    <option value="smart_proposal">智能双触发提案（推荐）</option>
-                    <option value="milestone_only">仅收口与换届提醒</option>
+                    <option value="smart_proposal">自动总结经验建议</option>
+                    <option value="milestone_only">仅在阶段收尾时提醒</option>
                     <option value="off">关闭提醒</option>
                   </select>
+                  <span class="field-hint">在纠偏排障或阶段完成后提醒生成 /learn 经验提案，经你同意后才写入。</span>
                 </label>
               </div>
               <div class="switch-row">
                 <div>
-                  <strong>派单前询问确认方案</strong>
-                  <div class="item-meta">默认开启：推荐执行面与模型供确认</div>
+                  <strong>派发子任务前先向我确认方案</strong>
+                  <div class="item-meta">开启后总控会先列出推荐的子任务拆分与模型供你点选确认</div>
                 </div>
                 <label class="switch"><input type="checkbox" id="gs-askBeforeDispatch" /><span></span></label>
               </div>
 
               <details class="adv-fold">
-                <summary>压缩阈值、执行面策略与自定义白名单</summary>
+                <summary>模型限制策略、换届提醒线与附加模型</summary>
                 <div class="adv-fold-body">
                   <div class="switch-row">
                     <div>
-                      <strong>单子任务完成即唤醒通知</strong>
-                      <div class="item-meta">默认关闭：仅阶段收口汇总触发通知</div>
+                      <strong>每个小任务跑完都立即发通知</strong>
+                      <div class="item-meta">默认关闭：等一批任务全部完成后再统一汇总提醒，减少打断</div>
                     </div>
                     <label class="switch"><input type="checkbox" id="gs-notifyOnSingleTaskDone" /><span></span></label>
                   </div>
                   <div class="two-col">
-                    <label>总控换届压缩阈值
+                    <label>总控提醒换届压缩次数
                       <input type="number" min="1" max="20" id="gs-controllerCompactionThreshold" class="input" />
                     </label>
-                    <label>专职新建压缩阈值
+                    <label>子任务建议换新压缩次数
                       <input type="number" min="1" max="20" id="gs-workerCompactionThreshold" class="input" />
                     </label>
                   </div>
-                  <label>默认执行面派遣策略
+                  <label>子任务默认运行方式
                     <select id="gs-dispatchSurfacePolicy" class="select">
-                      <option value="hidden_first">隐藏面优先 + 顶层白名单（推荐）</option>
-                      <option value="slot_reuse">固定角色槽位复用</option>
-                      <option value="allow_toplevel">允许常规顶层会话</option>
+                      <option value="hidden_first">后台优先</option>
+                      <option value="slot_reuse">复用固定窗口</option>
+                      <option value="allow_toplevel">允许新建独立窗口</option>
                     </select>
+                    <span class="field-hint">后台优先使用 Swarm、子代理和工作流，不在左侧聊天列表生成大量窗口。</span>
                   </label>
-                  <label>直派模型护栏策略
+                  <label>允许使用的模型范围
                     <select id="gs-modelGuardPolicy" class="select">
-                      <option value="strict_gemini4">仅纯 Gemini 4 + Orchestrator（推荐）</option>
-                      <option value="custom_allowlist">Gemini 4 + 自定义白名单</option>
+                      <option value="compatible">兼容模式</option>
+                      <option value="strict_gemini4">仅限 Gemini 4 系列</option>
+                      <option value="custom_allowlist">自定义白名单</option>
                     </select>
+                    <span class="field-hint">兼容模式支持自由填写 Claude、GPT 等模型；若你希望严格只用 Gemini 4 与 Orchestrator，可切换为「仅限 Gemini 4 系列」。</span>
                   </label>
-                  <label>自定义允许模型列表（逗号分隔）
-                    <input id="gs-customAllowedModels" class="input" placeholder="留空表示仅用纯 Gemini 4" />
+                  <label>常用附加模型列表（逗号分隔，自动加入下拉框）
+                    <input id="gs-customAllowedModels" class="input" placeholder="例如 claude-sonnet-4-6, gpt-5" />
                   </label>
                 </div>
               </details>
 
               <div class="actions">
                 <button type="submit" class="btn btn-primary btn-sm">保存全局设置</button>
-                <button type="button" id="gs-reset-btn" class="btn btn-ghost btn-sm">重置全局默认</button>
+                <button type="button" id="gs-reset-btn" class="btn btn-ghost btn-sm">恢复默认</button>
               </div>
             </form>
           </div>
 
           <details class="card card-fold">
             <summary class="card-fold-head">
-              <span>全局规则与模板在线覆盖</span>
+              <span>自定义全局路由说明与提示词模板</span>
               <span id="global-doc-badge" class="badge badge-muted">-</span>
             </summary>
             <div class="fold-content stack-sm">
               <select id="global-doc-select" class="select">
-                <option value="model-routing.md">model-routing.md（全局路由规范）</option>
-                <option value="templates.md">templates.md（全局文本模板）</option>
+                <option value="model-routing.md">模型路由说明文档</option>
+                <option value="templates.md">提示词与台账模板文档</option>
               </select>
               <textarea id="global-doc-editor" class="editor editor-md" spellcheck="false"></textarea>
               <div class="actions">
-                <button type="button" id="global-doc-save-btn" class="btn btn-primary btn-sm">保存全局覆盖</button>
-                <button type="button" id="global-doc-load-builtin-btn" class="btn btn-ghost btn-sm">载入内置基准</button>
-                <button type="button" id="global-doc-reset-btn" class="btn btn-warn btn-sm">清除覆盖</button>
+                <button type="button" id="global-doc-save-btn" class="btn btn-primary btn-sm">保存修改</button>
+                <button type="button" id="global-doc-load-builtin-btn" class="btn btn-ghost btn-sm">恢复默认原文</button>
+                <button type="button" id="global-doc-reset-btn" class="btn btn-warn btn-sm">清除自定义</button>
               </div>
             </div>
           </details>
@@ -869,107 +959,116 @@
         <!-- Scope 3: Workspace Settings -->
         <div id="settings-scope-workspace" class="settings-scope hidden">
           <div id="ws-settings-empty" class="card hidden">
-            <p class="muted">请先在顶部选择一个工作区，再配置单工作区覆盖设置。</p>
+            <p class="muted">请先在顶部选择一个已打开的项目文件夹，再调整该项目的独立设置。</p>
           </div>
           <div id="ws-settings-body" class="stack-md">
             <div class="card">
               <div class="card-head">
-                <h3>工作区专属配置与覆盖</h3>
+                <h3>当前项目专属设置</h3>
                 <span id="ws-settings-badge" class="badge badge-muted">-</span>
               </div>
               <form id="ws-settings-form" class="subform no-top-line">
                 <div class="switch-row">
                   <div>
-                    <strong>启用独占资源单锁模式</strong>
-                    <div class="item-meta">纯代码仓可关闭，自动简化租约视图</div>
+                    <strong>启用独占设备与环境锁</strong>
+                    <div class="item-meta">纯软件仓库可关闭，关闭后自动隐藏设备锁卡片</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="ws-exclusiveLeaseEnabled" /><span></span></label>
                 </div>
                 <div class="two-col">
-                  <label>台账存储模式
+                  <label>台账保存位置
                     <select id="ws-registryMode" class="select">
-                      <option value="workspace_auto">工作区自动探测</option>
-                      <option value="plugin_data">PLUGIN_DATA 零侵入托管</option>
-                      <option value="workspace_custom">工作区自定义路径</option>
+                      <option value="workspace_auto">项目目录自动查找</option>
+                      <option value="plugin_data">插件目录独立托管</option>
+                      <option value="workspace_custom">指定项目内相对路径</option>
                     </select>
                   </label>
-                  <label id="ws-custom-rel-wrap">自定义相对路径
+                  <label id="ws-custom-rel-wrap">项目内相对路径
                     <input id="ws-customRegistryRelPath" class="input" placeholder="例如 docs/SESSION-REGISTRY.md" />
                   </label>
                 </div>
 
                 <details class="adv-fold">
-                  <summary>按需覆盖全局模型与代决策策略</summary>
+                  <summary>单独指定本项目的模型与规则（不填则沿用全局）</summary>
                   <div class="adv-fold-body">
                     <div class="override-row">
-                      <label class="ov-label" for="ws-ov-l0ControllerModel"><span>L0 总控模型</span><span id="ov-tag-l0ControllerModel" class="badge badge-muted">继承全局</span></label>
+                      <label class="ov-label" for="ws-ov-l0ControllerModel"><span>总控会话模型</span><span id="ov-tag-l0ControllerModel" class="badge badge-muted">继承全局</span></label>
                       <div class="inline-row">
                         <select id="ws-ov-l0ControllerModel" class="select model-select" data-model-picker="inherit"></select>
                         <button type="button" class="btn btn-ghost btn-sm ws-clear-ov" data-key="l0ControllerModel">继承</button>
                       </div>
-                      <input id="ws-ov-l0ControllerModel-custom" class="input model-custom-input hidden" placeholder="输入工作区自定义 L0 模型" />
+                      <input id="ws-ov-l0ControllerModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
                     </div>
 
                     <div class="override-row">
-                      <label class="ov-label" for="ws-ov-l2StandardModel"><span>L2 常规开发模型</span><span id="ov-tag-l2StandardModel" class="badge badge-muted">继承全局</span></label>
+                      <label class="ov-label" for="ws-ov-l2StandardModel"><span>常规开发模型</span><span id="ov-tag-l2StandardModel" class="badge badge-muted">继承全局</span></label>
                       <div class="inline-row">
                         <select id="ws-ov-l2StandardModel" class="select model-select" data-model-picker="inherit"></select>
                         <button type="button" class="btn btn-ghost btn-sm ws-clear-ov" data-key="l2StandardModel">继承</button>
                       </div>
-                      <input id="ws-ov-l2StandardModel-custom" class="input model-custom-input hidden" placeholder="输入工作区自定义 L2 模型" />
+                      <input id="ws-ov-l2StandardModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
                     </div>
 
                     <div class="override-row">
-                      <label class="ov-label" for="ws-ov-l3DeepModel"><span>L3 疑难攻坚模型</span><span id="ov-tag-l3DeepModel" class="badge badge-muted">继承全局</span></label>
+                      <label class="ov-label" for="ws-ov-l3DeepModel"><span>疑难攻坚模型</span><span id="ov-tag-l3DeepModel" class="badge badge-muted">继承全局</span></label>
                       <div class="inline-row">
                         <select id="ws-ov-l3DeepModel" class="select model-select" data-model-picker="inherit"></select>
                         <button type="button" class="btn btn-ghost btn-sm ws-clear-ov" data-key="l3DeepModel">继承</button>
                       </div>
-                      <input id="ws-ov-l3DeepModel-custom" class="input model-custom-input hidden" placeholder="输入工作区自定义 L3 模型" />
+                      <input id="ws-ov-l3DeepModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
+                    </div>
+
+                    <div class="override-row">
+                      <label class="ov-label" for="ws-ov-boostModel"><span>深度攻坚 /boost 模型</span><span id="ov-tag-boostModel" class="badge badge-muted">继承全局</span></label>
+                      <div class="inline-row">
+                        <select id="ws-ov-boostModel" class="select model-select" data-model-picker="inherit"></select>
+                        <button type="button" class="btn btn-ghost btn-sm ws-clear-ov" data-key="boostModel">继承</button>
+                      </div>
+                      <input id="ws-ov-boostModel-custom" class="input model-custom-input hidden" placeholder="输入模型名称" />
                     </div>
 
                     <div class="two-col">
                       <label>
-                        <span class="ov-label"><span>代决策档位</span><span id="ov-tag-decisionAutonomy" class="badge badge-muted">继承全局</span></span>
+                        <span class="ov-label"><span>总控拍板程度</span><span id="ov-tag-decisionAutonomy" class="badge badge-muted">继承全局</span></span>
                         <select id="ws-ov-decisionAutonomy" class="select">
                           <option value="">继承全局设置</option>
                           <option value="inherit">跟随宿主权限</option>
-                          <option value="balanced">均衡档</option>
-                          <option value="autonomous">高自主档</option>
-                          <option value="strict">严格档</option>
+                          <option value="balanced">均衡模式</option>
+                          <option value="autonomous">高自主模式</option>
+                          <option value="strict">严格请示模式</option>
                         </select>
                       </label>
                       <label>
-                        <span class="ov-label"><span>派单前询问</span><span id="ov-tag-askBeforeDispatch" class="badge badge-muted">继承全局</span></span>
+                        <span class="ov-label"><span>派发前确认</span><span id="ov-tag-askBeforeDispatch" class="badge badge-muted">继承全局</span></span>
                         <select id="ws-ov-askBeforeDispatch" class="select">
                           <option value="">继承全局设置</option>
-                          <option value="true">开启询问</option>
-                          <option value="false">直接派遣</option>
+                          <option value="true">先确认再派发</option>
+                          <option value="false">直接派发</option>
                         </select>
                       </label>
                     </div>
 
                     <div class="two-col">
                       <label>
-                        <span class="ov-label"><span>单任务通知</span><span id="ov-tag-notifyOnSingleTaskDone" class="badge badge-muted">继承全局</span></span>
+                        <span class="ov-label"><span>任务完成提醒</span><span id="ov-tag-notifyOnSingleTaskDone" class="badge badge-muted">继承全局</span></span>
                         <select id="ws-ov-notifyOnSingleTaskDone" class="select">
                           <option value="">继承全局设置</option>
-                          <option value="false">仅阶段收口</option>
-                          <option value="true">单任务即通知</option>
+                          <option value="false">整批完成再汇总</option>
+                          <option value="true">单个完成即提醒</option>
                         </select>
                       </label>
                       <label>
-                        <span class="ov-label"><span>换届压缩阈值</span><span id="ov-tag-controllerCompactionThreshold" class="badge badge-muted">继承全局</span></span>
+                        <span class="ov-label"><span>换届压缩次数</span><span id="ov-tag-controllerCompactionThreshold" class="badge badge-muted">继承全局</span></span>
                         <input type="number" min="1" max="20" id="ws-ov-controllerCompactionThreshold" class="input" placeholder="继承全局" />
                       </label>
                     </div>
 
                     <div class="override-row">
-                      <label class="ov-label"><span>自动学习模式</span><span id="ov-tag-autoLearnMode" class="badge badge-muted">继承全局</span></label>
+                      <label class="ov-label"><span>经验沉淀提醒</span><span id="ov-tag-autoLearnMode" class="badge badge-muted">继承全局</span></label>
                       <select id="ws-ov-autoLearnMode" class="select">
                         <option value="">继承全局设置</option>
-                        <option value="smart_proposal">智能双触发提案</option>
-                        <option value="milestone_only">仅收口与换届提醒</option>
+                        <option value="smart_proposal">自动总结经验建议</option>
+                        <option value="milestone_only">仅在阶段收尾时提醒</option>
                         <option value="off">关闭提醒</option>
                       </select>
                     </div>
@@ -977,27 +1076,27 @@
                 </details>
 
                 <div class="actions">
-                  <button type="submit" class="btn btn-primary btn-sm">保存工作区设置</button>
-                  <button type="button" id="ws-reset-btn" class="btn btn-ghost btn-sm">重置当前工作区</button>
+                  <button type="submit" class="btn btn-primary btn-sm">保存当前项目设置</button>
+                  <button type="button" id="ws-reset-btn" class="btn btn-ghost btn-sm">重置本项目设置</button>
                 </div>
               </form>
             </div>
 
             <details class="card card-fold">
               <summary class="card-fold-head">
-                <span>工作区路由与模板在线覆盖</span>
+                <span>自定义本项目路由说明与模板</span>
                 <span id="ws-doc-badge" class="badge badge-muted">-</span>
               </summary>
               <div class="fold-content stack-sm">
                 <select id="ws-doc-select" class="select">
-                  <option value="model-routing.md">model-routing.md（工作区路由覆盖）</option>
-                  <option value="templates.md">templates.md（工作区模板覆盖）</option>
+                  <option value="model-routing.md">本项目模型路由说明</option>
+                  <option value="templates.md">本项目提示词模板</option>
                 </select>
                 <textarea id="ws-doc-editor" class="editor editor-md" spellcheck="false"></textarea>
                 <div class="actions">
-                  <button type="button" id="ws-doc-save-btn" class="btn btn-primary btn-sm">保存工作区覆盖</button>
-                  <button type="button" id="ws-doc-load-effective-btn" class="btn btn-ghost btn-sm">载入当前生效</button>
-                  <button type="button" id="ws-doc-reset-btn" class="btn btn-warn btn-sm">清除覆盖</button>
+                  <button type="button" id="ws-doc-save-btn" class="btn btn-primary btn-sm">保存修改</button>
+                  <button type="button" id="ws-doc-load-effective-btn" class="btn btn-ghost btn-sm">载入当前生效版本</button>
+                  <button type="button" id="ws-doc-reset-btn" class="btn btn-warn btn-sm">清除自定义</button>
                 </div>
               </div>
             </details>
@@ -1007,6 +1106,25 @@
     </main>
   </div>
 
+  <div id="slash-draft-modal" class="ct-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sdm-title">
+    <div class="ct-modal">
+      <div class="card-head">
+        <strong id="sdm-title">已准备纯净任务正文</strong>
+        <button id="sdm-close-x" type="button" class="btn btn-ghost btn-xs" aria-label="关闭弹窗">关闭</button>
+      </div>
+      <p id="sdm-message" class="ct-modal-desc"></p>
+      <p id="sdm-error-note" class="boost-warn-hint hidden"></p>
+      <label class="field-label">
+        <span>已复制的纯净任务正文（不含伪斜杠前缀）</span>
+        <textarea id="sdm-prompt" class="input textarea-sm" readonly spellcheck="false"></textarea>
+      </label>
+      <div class="actions">
+        <button id="sdm-copy-btn" type="button" class="btn btn-primary btn-sm">重新复制正文</button>
+        <button id="sdm-open-btn" type="button" class="btn btn-ghost btn-sm hidden">打开空白窗口</button>
+        <button id="sdm-done-btn" type="button" class="btn btn-ghost btn-sm">知道了</button>
+      </div>
+    </div>
+  </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <script src="/boot-guard.js"></script>
   <script src="/app.bundle.js"></script>

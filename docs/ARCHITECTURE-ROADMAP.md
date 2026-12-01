@@ -88,7 +88,7 @@
 - **全最高思考舒适区路由与 `Swarm` 显式配模**：默认全面采用各自最高思考档位，由新版可自定义 `Orchestrator` 承担 `Swarm` 编码/复合验证 worker 与常规开发主力，单模型专注 `L1` 纯只读扫描与含写盘 `run_workflow`；`ct-miner` 同步输出「新版 Orchestrator vs 纯单模型」实测对比表。
 - **智能双触发 `/learn` 审批闭环**：新增三层 `autoLearnMode` 开关（`smart_proposal` / `milestone_only` / `off`），专职会话只提炼候选且禁改规则/技能，总控在阶段收口、换届与纠偏信号（15 分钟节流）时按原生 `/learn` 契约产出 `learning_proposal.md` 供审批后落盘，并在看板提供一键「发送 `/learn`」按钮。
 
-### 第七阶段（`v1.8.1 ~ v1.11.0` — 当前版本）：宿主网关兼容、实证路由调优、长周期大仓演进与三端开源就绪
+### 第七阶段（`v1.8.1 ~ v1.12.0` — 当前版本）：宿主网关兼容、实证路由调优、直白交互与社区开箱就绪
 
 - **经典单脚本打包兼容宿主鉴权网关（`v1.8.1`）**：服务端按需编译 `/app.bundle.js` 经典 IIFE 包并附加 `no-store` 防缓存头与 `boot-guard.js` 启动守卫，彻底规避宿主网关对 `<script type="module">` 子模块图的拦截。
 - **全通道 MCP 台账写保护与实证 `L0 / Swarm` 动静分流（`v1.9.0 ~ v1.9.1`）**：`PreToolUse` 扩展拦截 `apply_edits` / `call_mcp_tool`；修复双层 `Orchestrator` 压缩双计；基于 45h 遥测将 `L0` 常驻总控回调为单模型 `Gemini 4 Neon (XHigh)` 消除短对话切层损耗，保留 `Swarm` 与 `L2/L4` 使用 `Orchestrator (Neon Extra High)`。

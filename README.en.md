@@ -3,12 +3,12 @@
 **[简体中文](README.md) | [English](README.en.md)**
 
 [![CI](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml/badge.svg)](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.11.0-0ea5e9)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.12.0-0ea5e9)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-339933)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-8b5cf6)](plugin/plugin.json)
 
-A universal **Chief-of-Staff Control Tower** native plugin for **Google Antigravity**. It establishes a lightweight, persistent coordinator conversation in any workspace — keeping your main thread free of heavy code/log dumps while orchestrating hidden execution surfaces (native `swarm`, `invoke_subagent`, `run_workflow`), a zero-token background sentinel with Foreground Focus Gate, single-slot exclusive resource leases, a 3-tier hybrid project roadmap DAG, and a native Antigravity real-time SSE Aux Pane dashboard.
+A universal **Chief-of-Staff Control Tower** native plugin for **Google Antigravity**. It gives every complex project **one clean, persistent coordinator conversation + a live visual Aux Pane dashboard** — keeping your main chat focused on architecture, decisions, and acceptance while delegating heavy file reads, multi-file coding, and test runs to hidden background surfaces (native `swarm`, `invoke_subagent`, `run_workflow`).
 
 ---
 
@@ -22,7 +22,7 @@ Long-running or multi-agent workflows in IDE coding agents often hit five recurr
 4. **Foreground Interruptions**: Background completion pings interrupt the developer mid-thought during active planning turns.
 5. **Suboptimal Model Routing & Cache Thrashing**: Dual-layer model switches on short coordinator turns waste cold-input tokens, while parallel workers lack explicit comfort-zone model assignments.
 
-**Control Tower** solves these with **4-event targeted lifecycle hooks + a zero-dependency real-time SSE Aux Pane Sidecar + an on-demand Chief-of-Staff Skill**, while staying **100% silent in workspaces that do not use it** (`components.rules === 0`, zero global always-on rules).
+**Control Tower** solves these with **4-event targeted lifecycle hooks + a zero-dependency real-time SSE Aux Pane Sidecar + first-class `/boost` deep-investigation integration + an on-demand Chief-of-Staff Skill**, while staying **100% silent in workspaces that do not use it** (`components.rules === 0`, zero global always-on rules).
 
 ---
 
@@ -93,12 +93,12 @@ Crafted in Google Antigravity's native monochrome design language with direct ho
 
 | Tab | What You Can Do in One Click |
 | --- | --- |
-| **Overview (`总览`)** | **Controller Health Card** (live online indicator, compaction counter, jump to chat, 1-click `/learn`, pre-authorized handover spawn); **Single-Slot Lease** (collapses quietly to 1 line when `IDLE`, expands with 1-click release when held); **Zero-Token Sentinel Inbox** (`P0/P1/P2` triage, auto-muted when `0` unread, batch deliver to coordinator when active) |
-| **Surfaces (`执行面`)** | Unified 2x2 Execution Surfaces grid (Swarm / Subagent / Workflow / Top-Level), live Native Swarm roster with worktree isolation badges & 1-click `waiting` member cleanup, allowlisted direct dispatch form, and inline bare-ID transcript tail probe |
-| **Roadmap (`路线图`)** | Optional `L1 ROADMAP.md` north-star editor + `L2 roadmap.json` dependency tree: semantic `READY` / `ACTIVE` / `BLOCKED` status borders, cycle rejection, parallel file ownership overlap alerts, `.agents/handoffs/` inline preview, and 1-click hidden-surface dispatch |
-| **Queue (`队列`)** | Collapsible task queue manager with curated `L1-L4` model route presets and WebView-safe inline 2-step delete confirmation |
-| **Registry (`台账`)** | 6 ready-to-copy orchestration & handover prompt templates above a SHA-256 optimistic-locked raw `SESSION-REGISTRY.md` editor |
-| **Settings (`设置`)** | Strictly isolated **Plugin / Global / Workspace** 3-tier configuration, 13 grouped `<select>` model pickers with dynamic `customAllowedModels` sync, online `model-routing.md` & `templates.md` overrides, and redacted flight-recorder diagnostics |
+| **Overview (`总览`)** | **Controller Card** (live online indicator, Boost activation badge, compaction counter, jump to chat, 1-click `/boost` launch, self-contained `[CT_LEARN_REQUEST]` retrospective trigger, pre-authorized handover spawn); **Single & Multi-Slot Leases** (collapses to 1 line when `IDLE`, supports `### 1.x` per-slot release when held); **Sentinel Inbox** (`P0/P1/P2` triage, Focus Gate anti-interruption, batch deliver to coordinator) |
+| **Subtasks (`子任务`)** | Unified 2x2 Execution Surfaces grid (Swarm / Subagent / Workflow / Top-Level), live Native Swarm roster with worktree isolation badges & 1-click `waiting` member cleanup, direct dispatch form with mode pills (`Normal / /plan / /boost / /teamwork / /goal`) and **dual-mode slash routing** (`controller_boost` unattended relay vs `draft_window` empty window pre-creation via official `CreateConversation`), **truncation-proof `/boost` tracker (`BOOST 已激活` vs amber `未激活(纯文本)`) with 2-level nested stage visibility & 1-click relay**, and inline session ID probe |
+| **Roadmap (`路线图`)** | Optional `ROADMAP.md` goal editor + `roadmap.json` dependency tree: semantic `READY` / `ACTIVE` / `BLOCKED` borders, cycle rejection, parallel directory conflict alerts, `.agents/handoffs/` inline preview, and 1-click hidden-surface, `/boost` controller dispatch, or empty `/boost` draft window creation |
+| **Queue (`待办`)** | Task queue manager with plain task-type presets and WebView-safe inline 2-step delete confirmation |
+| **Registry (`台账`)** | 6 ready-to-copy orchestration & handover prompt templates above a SHA-256 optimistic-locked `SESSION-REGISTRY.md` editor (with 1-click archive rollover to `SESSION-ARCHIVE.md` past 50 entries) |
+| **Settings (`设置`)** | Isolated **Runtime & Logs / Models & Rules / Current Project** 3-tier configuration, **14 paired `[Model + Independent Thinking]` pickers** strictly matched to each model's real supported tiers (`Neon/Hydrogen`: `Extra High/High/Medium/Low`; `Carbon/Claude 5.5`: `High/Medium/Low`; `GPT-OSS 120B`: `Medium`; custom models: full `Auto..Max` spectrum), expandable **dual-stage `Orchestrator` (Planner + Executor)** controls, dedicated `boostModel` config, out-of-the-box `compatible` model mode, and **1-click redacted diagnostic feedback bundle** |
 
 ---
 
@@ -117,21 +117,23 @@ Crafted in Google Antigravity's native monochrome design language with direct ho
 - **Zero-Token Sentinel & Foreground Focus Gate**: Sidecar timer + throttled Hook sweeps detect worker errors, stuck sessions, and high compactions with **0 LLM tokens**, filing events into `inbox.json` (`P0` blocker / `P1` milestone / `P2` routine) and deferring preemptive wakeups while you are actively chatting.
 - **`PreToolUse` Cross-Tool Registry Guard & Dual-Evidence Handover**: Protects `SESSION-REGISTRY.md` across both built-in `write_file` / `edit_file` and MCP batch edit tools (`apply_edits` / `call_mcp_tool`), while seamlessly authorizing legitimate controller handovers.
 - **3-Tier Hybrid Roadmap DAG**: Combines `ROADMAP.md` (north-star invariants), `roadmap.json` (DAG dependencies, file ownership conflict checks, ready-node unlocking), and `SESSION-REGISTRY.md` with one-click hidden-surface dispatch from the board.
-- **Smart Dual-Trigger `/learn` Loop**: Workers never mutate `AGENTS.md` directly; instead they attach optional 1-3 line candidate lessons on `[CT_REPORT:DONE]`, and the coordinator proposes structured `/learn` updates at milestones or user corrections (with 15-minute anti-spam throttling).
+- **Smart Dual-Trigger `/learn` Loop**: Workers never mutate `AGENTS.md` directly; instead they attach optional 1-3 line candidate lessons on `[CT_REPORT:DONE]`. Dashboard retrospective buttons send a self-contained **`[CT_LEARN_REQUEST]`** prompt (no UI slash chip required), and the coordinator proposes structured `learning_proposal.md` updates at milestones or user corrections (with 15-minute anti-spam throttling).
+- **Honest Public API Boundary & Dual-Mode `/` Activation**: In conversations started via official `POST /product.v1.ConversationService/CreateConversation` or `agentapi`, **standard built-in tools, enabled MCP tools, and plugin skills loaded explicitly via `read_file` on `SKILL.md` work 100% normally**, while plain-text `"/boost"`, `"/plan"`, `"/teamwork"`, `"/goal"`, and `"/learn"` are never parsed into UI slash chips by the server. Using **only official documented APIs**, Control Tower supports both **unattended `controller_boost`** (`[CT_BOOST_DISPATCH]` with explicit `invoke_subagent(..., Model="inherit")`) and **`draft_window`** (empty idle `CreateConversation` without `prompt` + clean prefix-free clipboard copy + modal guide to pick the `/` chip), backed by bounded `transcript_full.jsonl` fallback verification splitting `boostActivated` vs `boostIntended` so unactivated plain-text sessions never show false-green badges.
 - **Defense-in-Depth Local Security**: Loopback-only (`127.0.0.1`) HTTP server with `crypto.timingSafeEqual` token auth, `Host` DNS-rebinding protection, strict URL-parsed `Origin` & `Sec-Fetch-Site: cross-site` CSRF blocking, multi-level symlink escape prevention, and automatic Linux/macOS/Windows path & token redaction in rotating flight logs.
 
 ---
 
 ## Empirical L0-L4 Comfort-Zone Model Routing
 
-Calibrated against real multi-day session telemetry (prompt-cache hit rate, cold-input overhead, and edit mismatch rate). All tiers are customizable globally or per-workspace under the **Settings** tab (including a **Custom Allowlist** mode that dynamically syncs custom model IDs across all 13 model pickers):
+Calibrated against real multi-day session telemetry (prompt-cache hit rate, cold-input overhead, and edit mismatch rate). All 6 scenarios are customizable globally or per-workspace under the **Settings** tab (including a **Custom Allowlist** mode that dynamically syncs custom model IDs across all 14 model pickers):
 
 | Tier | Typical Workload | Default Model | Explicit CLI / Swarm ID | Empirical Rationale |
 | --- | --- | --- | --- | --- |
 | **L0 Coordinator** | Triage, dispatch decisions, lease & registry updates, handover | Single-model **`Gemini 4 Neon (XHigh)`** | `gemini-4-neon-xhigh` | Eliminates 40%-63% dual-model switch cold-input overhead on short interactive turns |
 | **L1 Light Scan** | Read-only search fan-out, log triage, compliance checks | Single-model **`Gemini 4 Hydrogen (XHigh)`** | `gemini-4-hydrogen-xhigh` | Fast single-pass execution with highest quota efficiency |
 | **L2 Standard Dev** | Multi-file features, bug fixes, unit tests, primary Swarm workers | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | Deep upfront planning + fast execution; 94%+ cache hit & <1% edit mismatch in Swarm |
-| **L3 Deep Debug** | Cross-layer crashes, subtle race conditions, architecture audits | **`Orchestrator (Carbon)`** | `gemini-pro-orchestrator` | Flagship `Carbon (High)` reasoning paired with high-speed execution |
+| **L3 Deep Debug** | Cross-layer crashes, subtle race conditions, architecture audits | **`Gemini 4 Carbon (High)`** (or `Orchestrator Carbon`) | `gemini-4-carbon-high` / `gemini-pro-orchestrator` | Flagship `Carbon (High)` reasoning for deep architectural root-cause analysis |
+| **`/boost` Deep Hunt** | Stubborn low-level bugs, multi-pass independent refutation audits | **`Gemini 4 Neon (XHigh)`** | `gemini-4-neon-xhigh` | Dedicated `/boost` tier with 2-level nested pipeline visibility & 1-click controller relay |
 | **L4 Integration** | Multi-branch merge verification, full release gates | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | Balances cross-module synthesis with fast verification loops |
 
 ---
@@ -144,7 +146,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [S
 # Install cross-platform local pre-commit hygiene & version-sync git hooks
 npm run setup-hooks
 
-# Run cross-platform CI suite (31 unit tests + 16 replays + 17 skill evals + offline validator; no agy CLI needed)
+# Run cross-platform CI suite (38 unit tests + 17 replays + 17 skill evals + offline validator; no agy CLI needed)
 npm run ci
 
 # Run full local 4D release gate (adds 36-check real headless Chrome CDP UI smoke + official agy --strict validation)

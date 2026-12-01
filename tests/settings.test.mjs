@@ -148,19 +148,27 @@ test('Host permission policy maps to autonomy tiers and dispatch model validator
     assert.equal(validateDispatchModel('Orchestrator (Carbon)').ok, true);
     assert.equal(validateDispatchModel('Orchestrator (Neon)').ok, true);
     assert.equal(validateDispatchModel('Gemini 4 Hydrogen (Medium)').ok, true);
-    assert.equal(validateDispatchModel('custom-model-v1').ok, false);
+    assert.equal(validateDispatchModel('claude-sonnet-4-6').ok, true, 'Default compatible policy should allow non-Gemini models');
     assert.equal(
-      validateDispatchModel('custom-model-v1', {
+      validateDispatchModel('custom-model-v1', { modelGuardPolicy: 'strict_gemini4' }).ok,
+      false,
+      'Strict policy must block non-Gemini models'
+    );
+    assert.equal(
+      validateDispatchModel('custom-model-v1 (High)', {
         modelGuardPolicy: 'custom_allowlist',
         customAllowedModels: ['custom-model-v1'],
       }).ok,
       true
     );
 
+    assert.equal(DEFAULT_GLOBAL_SETTINGS.modelGuardPolicy, 'compatible');
+    assert.equal('defaultThinkingLevel' in DEFAULT_GLOBAL_SETTINGS, false);
+    assert.equal('orchestratorProfile' in DEFAULT_GLOBAL_SETTINGS, false);
     assert.equal(DEFAULT_GLOBAL_SETTINGS.l0ControllerModel, 'Gemini 4 Neon (XHigh)');
     assert.equal(DEFAULT_GLOBAL_SETTINGS.l1LightModel, 'Gemini 4 Hydrogen (XHigh)');
     assert.equal(DEFAULT_GLOBAL_SETTINGS.l2StandardModel, 'Orchestrator (Neon Extra High)');
-    assert.equal(DEFAULT_GLOBAL_SETTINGS.l3DeepModel, 'Orchestrator (Carbon)');
+    assert.equal(DEFAULT_GLOBAL_SETTINGS.l3DeepModel, 'Gemini 4 Carbon (High)');
     assert.equal(DEFAULT_GLOBAL_SETTINGS.l4IntegrationModel, 'Orchestrator (Neon Extra High)');
     assert.equal(DEFAULT_GLOBAL_SETTINGS.autoLearnMode, 'smart_proposal');
     assert.equal(validateDispatchModel('gemini-4-hydrogen-tiered-high').ok, true);
@@ -173,10 +181,61 @@ test('Host permission policy maps to autonomy tiers and dispatch model validator
     assert.equal(resolveEffectiveSettings({ dataDir, wsReal: wsA, pluginRoot }).effective.autoLearnMode, 'off');
     resetWorkspaceSettings(dataDir, wsA);
     assert.equal(normalizeModelForAgentApi('Gemini 4 Neon (XHigh)'), 'gemini-4-neon-xhigh');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Neon (High)'), 'gemini-4-neon-high');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Neon (Auto)'), 'gemini-4-neon');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Neon (Minimal)'), 'gemini-4-neon-low');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Carbon (Medium)'), 'gemini-4-carbon-medium');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Carbon (Auto)'), 'gemini-4-carbon');
+    assert.equal(normalizeModelForAgentApi('Orchestrator'), 'gemini-pro-orchestrator-neon');
+    assert.equal(
+      normalizeModelForAgentApi('Orchestrator (Gemini 4 Carbon (Medium) -> Gemini 4 Hydrogen (Low))'),
+      'gemini-pro-orchestrator'
+    );
+    assert.equal(
+      validateDispatchModel('Orchestrator (Gemini 4 Carbon (Medium) -> Gemini 4 Hydrogen (Low))', {
+        modelGuardPolicy: 'strict_gemini4',
+      }).ok,
+      true
+    );
+    assert.equal(
+      validateDispatchModel('Orchestrator (Claude Opus 5.5 (High) -> Gemini 4 Hydrogen (XHigh))', {
+        modelGuardPolicy: 'strict_gemini4',
+      }).ok,
+      false
+    );
+    assert.equal(
+      validateDispatchModel('Orchestrator (Claude Opus 5.5 (High) -> Gemini 4 Hydrogen (XHigh))', {
+        modelGuardPolicy: 'compatible',
+      }).ok,
+      true
+    );
+    assert.equal(normalizeModelForAgentApi('Claude Opus 5.5 (Max)'), 'claude-opus-5-5-high');
+    assert.equal(normalizeModelForAgentApi('Claude Sonnet 5.5 (Low)'), 'claude-sonnet-5-5-low');
     assert.equal(normalizeModelForAgentApi('Orchestrator (Carbon)'), 'gemini-pro-orchestrator');
     assert.equal(normalizeModelForAgentApi('Orchestrator (Neon)'), 'gemini-pro-orchestrator-neon');
     assert.equal(normalizeModelForAgentApi('Gemini 4 Hydrogen (Medium)'), 'gemini-4-hydrogen-medium');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Neon XHigh'), 'gemini-4-neon-xhigh');
+    assert.equal(normalizeModelForAgentApi('Gemini 4 Hydrogen XHigh'), 'gemini-4-hydrogen-xhigh');
+    assert.equal(normalizeModelForAgentApi('Claude Opus 5.5 High'), 'claude-opus-5-5-high');
+    assert.equal(normalizeModelForAgentApi('GPT-OSS 120B Medium'), 'gpt-oss-120b');
+    assert.equal(normalizeModelForAgentApi('custom-model-v1 (Max)'), 'custom-model-v1');
+    assert.equal(normalizeModelForAgentApi('anthropic/claude-opus-4-6 (High)'), 'anthropic/claude-opus-4-6');
     assert.equal(normalizeModelForAgentApi('gemini-4-neon-high'), 'gemini-4-neon-high');
+    assert.equal(validateDispatchModel('Orchestrator (Carbon XHigh)').ok, false);
+    const carbonErr = validateDispatchModel('Orchestrator (Gemini 4 Carbon (XHigh))');
+    assert.equal(carbonErr.ok, false);
+    assert.ok(carbonErr.reason.includes('High、Medium 或 Low'));
+    assert.equal(carbonErr.reason.includes('Auto'), false);
+    assert.equal(
+      validateDispatchModel('Orchestrator (Gemini 4 Carbon (High))', { modelGuardPolicy: 'strict_gemini4' }).ok,
+      true
+    );
+    assert.equal(normalizeModelForAgentApi('Orchestrator (Gemini 4 Carbon (High))'), 'gemini-pro-orchestrator');
+    assert.equal(normalizeModelForAgentApi('Orchestrator (Gemini 4 Hydrogen (Medium))'), 'gemini-4-hydrogen-medium');
+    assert.equal(normalizeModelForAgentApi('Claude Opus 5.5 (XHigh)'), 'claude-opus-5-5-high');
+    assert.equal(normalizeModelForAgentApi('Claude Sonnet 5.5 (Extra High)'), 'claude-sonnet-5-5-high');
+    assert.equal(validateDispatchModel('Orchestrator (Gemini 4 Carbon (XHigh) -> Gemini 4 Hydrogen (High))').ok, false);
+    assert.equal(validateDispatchModel('Orchestrator (Gemini 4 Carbon (High) -> Gemini 4 Hydrogen (XHigh))').ok, true);
   } finally {
     sb.cleanup();
   }

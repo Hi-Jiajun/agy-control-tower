@@ -5,6 +5,44 @@ All notable changes to `control-tower` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-02
+
+### Added
+- **`/boost` 深度攻坚全链路集成（一键派发、独立模型、2 层嵌套管线透视防误报与外部成果汇回总控）**：
+  - `plugin/lib/settings.mjs` 与看板「设置 -> 模型与规则 / 当前项目」新增独立 **`boostModel`（深度攻坚 `/boost`）** 模型与思考强度配置项（默认 `Gemini 4 Neon (XHigh)`，支持全局与单项目覆盖）；总览页、子任务页新增「发起 `/boost` 攻坚」与**执行模式快捷胶囊**（`常规 / /plan / /boost / /teamwork / /goal`），路线图节点新增 **`/boost` 深度攻坚**按钮与 `POST /api/roadmap/node/dispatch-boost` 接口，自动绑定目标工作区真实 `projectId` 并登记入账。
+  - `plugin/lib/transcript.mjs` 与 `plugin/lib/inbox.mjs` 新增 `/boost` 与 `DeepInvestigator` 等 2 层有界嵌套流水线透视（`inspectBoostPipeline`）及 `effectiveLastUpdatedAt` 聚合：在「子任务」页直接展示 `L0 -> 纠偏复核` 嵌套阶段步数，同时彻底杜绝 `/boost` 深度长跑期间被哨兵误判为 `worker_stuck` 卡死或提前触发待归档提醒。
+  - 新增 `plugin/sidecars/tower/routes/boost.mjs`（`GET /api/boost/discover`、`POST /api/boost/relay`）与「本项目 `/boost` 深度攻坚追踪」卡片：自动发现本项目近期 `/boost` 会话（含手动新开或 Fork 分叉窗口），支持一键提取核心结论并带焦点防打扰保护汇回现役总控（`[CT_REPORT:BOOST_SYNC]`）或纳入台账；同步升级 `SKILL.md`、`model-routing.md` 与 `templates.md` 新增 `/boost` 与纯后台双轮独立证伪复核模板。
+- **一键脱敏诊断反馈包与结构化中文运行日志中心**：
+  - `plugin/lib/logger.mjs` 新增 `FLIGHT_EVENT_LABELS` 中文事件字典与 `buildDiagnosticReport()`，Sidecar 新增 `GET /api/diagnostics/report` 接口；在看板「设置 -> 运行与日志」新增「复制反馈诊断包」与「导出日志」一键操作、模块与级别双维度筛选、详细参数折叠展示及「记录详细调试日志」开关，自动抹除个人路径、内网 IP、令牌与完整会话 UUID，可直接粘贴至社区论坛或 GitHub Issue 辅助排障。
+- **多槽位独占设备/环境锁原生支持与无 `agentapi` 免 CLI 自动降级**：
+  - `plugin/lib/registry.mjs` 与看板总览页原生解析第 1 节 `###` 多槽位租约数组（`leases[]`），支持分槽位独立展示、按指定槽位编辑/释放而不冲毁其他槽位定义；快照自动下发 `capabilities.agentapiAvailable`，在未安装可选 `agentapi` CLI 的环境中自动切换为一键复制完整开场指令模式。
+
+### Changed
+- **全站直白中文文案重构、按模型精确匹配独立思考档位与 `Orchestrator` 双阶段选档**：
+  - 全面重写看板 6 大视图、首次引导页、按钮与空状态提示为直观易懂的日常中文，消除晦涩内部术语；首次初始化支持一键勾选是否启用独占设备锁。
+  - 严格对齐 Antigravity 客户端模型与思考档位矩阵：单模型下拉框保持零括号纯净名称（`Orchestrator`、`Gemini 4 Neon`、`Gemini 4 Carbon`、`Gemini 4 Hydrogen`，兼容模式下自动开放 `Claude Opus 5.5`、`Claude Sonnet 5.5`、`GPT-OSS 120B`），全站 14 处选择器旁配对独立的思考强度下拉框并严格匹配各模型真实支持的档位（`Neon / Hydrogen` 为 `Extra High / High / Medium / Low` 四档，`Carbon / Claude 5.5` 为 `High / Medium / Low` 三档，`GPT-OSS 120B` 固定 `Medium`，自定义外部模型开放扩展档位）；选中 `Orchestrator` 时自动展开「规划模型 + 思考强度」与「执行模型 + 思考强度」双阶段独立配置面板。
+  - 全面升级 `templates.md`、`model-routing.md`、`SKILL.md` 及内联派单提示词模板：统一换用直白易懂的中文表述，同步覆盖按场景独立思考档位、`Orchestrator` 规划+执行双阶段配置、多槽位设备锁与第 4 节归档滚动说明，并为所有子任务汇报补齐「无 `agentapi` 时首行输出 `[CT_REPORT:DONE/DECISION]` 免报错自动捕获入箱」的双轨闭环。
+
+### Fixed
+- **根治新开接班总控与派单会话落入 `control-tower/tower` 独立虚拟项目的问题**：
+  - 查明 Antigravity 启动 Sidecar 时会注入指向 `control-tower/tower` 无目录虚拟项目的 `process.env.ANTIGRAVITY_PROJECT_ID`，旧版 `#resolveProjectId` 被其短路导致新会话脱离原工作区；现重构 `plugin/sidecars/tower/main.mjs` 与 `plugin/lib/paths.mjs` 的项目归属解析链，自动识别并剔除 Sidecar 虚拟项目 ID，严格按「目标工作区前任/现役总控元数据（含工作区 URI 核验防跨仓污染） -> Hook 实测记录的项目 ID -> `~/.gemini/config/projects/*.json` 单目录专属项目精确匹配」直接将新总控与子任务会话创建在对应项目分组内，并把接班会话标题优化为 `<项目名> 总控（第 N 任）`、自动补全交接单时间与待办快照。
+- **项目切换下拉框纯净命名、临时子工作区过滤与打开下拉框防后台刷新打断**：
+  - `plugin/sidecars/tower/ui-logic.mjs` 与 `app.js` 移除项目下拉框无条件追加的 `(父目录)` 冗余后缀（仅在确实存在同名项目时自动按 `父目录/项目名` 消歧），并将下拉列表按「已启用总控的项目 / 其他项目目录」分组展示；顶栏状态徽章统一改为直白的 `实时同步 / 自动同步` 与 `紧急 / 待办 / N 项目`，引导页路径自动折叠主目录为 `~/...`。
+  - `plugin/lib/paths.mjs` 新增 `isEphemeralSubWorktreePath()`，在读取与记录最近项目时自动过滤主仓库下未初始化的 `workspaces/` 子目录及 Git `worktree` 临时目录，并修复 `app.js` 中 `shouldDeferSilentRefresh()` 选择器失效导致的下拉框展开期间被静默刷新打断的问题。
+- **收件箱异常单键原地合并、Sidecar 日志缓存预热与同台账跨目录去重**：
+  - `plugin/lib/inbox.mjs` 将 `worker_error` 与 `worker_stuck` 收敛为每会话唯一去重键原地更新，并自动消解已转入 `STANDBY`/`DONE` 的完工回执；Sidecar 启动时从 `state.json` 预热大日志缓存并对指向同一物理台账的父子工作区自动去重；`PreToolUse` 对预注册接班总控放行分步台账接管并优化高压缩提醒阶梯。
+- **深度审查修复 `/boost` 闭环、诊断包脱敏排版与多场景边界缺陷**：
+  - 修复 `POST /api/boost/relay` 焦点保护传参与判定失效（`evaluateFocusGate(inbox.focus)` + `gate.isForegroundBusy`）、直发失败返回 500 未捕获、直发成功后未自动标已读及非 `/boost` 英文标题误检；新增 `ct-hook.mjs` 对 `[CT_REPORT:BOOST_SYNC]` 的专属处理指引并补齐 `Stop` 钩子 `hintPath` 透传。
+  - 修复 `POST /api/roadmap/node/dispatch-boost` 读取错误字段 `ownedPaths` 导致文件所有权丢失、关闭独占锁时仍写入 `纯离线无锁`，以及 `inbox/roadmap/main` 多个 `send-message` 路径未透传工作区 `projectId` 与 `cwd`、`#resolveProjectId` 串行探测超时过长、`#attachSnapshotSig` 漏哈希嵌套 `/boost` 步数与报错状态的问题。
+  - 修复 `buildDiagnosticReport()` 误删 Markdown 空行破坏论坛 `<details>` 折叠排版与 JSON `detail` / `summary.recentErrors` 内完整 UUID 未脱敏问题，补齐请求头/Basic 认证/密钥前缀脱敏、`boostModel` 摘要及全量中文日志事件字典，并修复前端切换项目或重置工作区单字段覆盖后诊断缓存串台。
+  - 修复 `GET /api/boost/discover` 用 HTTP/1.1 `fetch` 请求实机纯 `h2c`（明文 HTTP/2）Antigravity Language Server 导致 100% 3 秒超时并跨项目退回 `brain_fallback` 的缺陷（改用 `node:http2` 优先直连 `h2c` 并自动回落 HTTP/1.1、过滤子代理 `rootConversationId`、严禁回退虚拟 Sidecar `projectId` 且阻止总控自回流）；同步收紧 `transcript.mjs` `/boost` 命令锚定正则消除正文与 `[CT_REPORT:BOOST_SYNC]` 误标。
+  - 修复前端 `loadBoostDiscovery` 在频繁刷新下的并发请求风暴与工作区切换后 `#boost-radar-list` 缓存失步空白问题、`/boost` 模式胶囊残留、离线开场指令替换错误锁占位符（补齐 `templates.md` 4.6 `/boost` 模板直填）、带 `/` 自定义模型名（如 `anthropic/claude-opus-4-6 (High)`）思考档位往返失配、精简中文台账标题写入报错与 `updateControllerSection` 历史模式下丢模型行、`#flushDeferredReceiptForWorkspace` 并发重发竞态、以及 `/_sidecar/send-message` 补齐工作区 `projectId` / `cwd` 透传。
+- **彻底消除公开 API 纯文本斜杠命令「假绿静默失效」与长提示词截断误判（100% 官方公开接口）**：
+  - 抽离官方 `ConversationService` 共享传输模块 `plugin/sidecars/tower/lib/ls-rpc.mjs`（严格限定 `/product.v1.ConversationService/*` 白名单、保留回环 `h2c` + HTTP/1.1 安全回退、Connect 错误码/消息解析、响应字节上限、超时不二次重试与 `localhost` 仅 `ECONNREFUSED` 回退 `[::1]`），同时支撑 `ListConversations` 与官方 `CreateConversation`。
+  - 提供**双模式 100% 真实生效闭环**：`POST /api/dispatch/create` 与 `POST /api/roadmap/node/dispatch-boost` 支持 `controller_boost`（向现役总控投递 `[CT_BOOST_DISPATCH]`，显式透传 `projectId`/`cwd`，要求 `invoke_subagent` 显式传 `Model="inherit"` 防回落 `flash`，无人值守零人工点击）、`draft_window`（调用官方 `CreateConversation` 省略 `prompt` 创建空闲空白会话，返回不含伪斜杠前缀的纯净 `clipboardPrompt`，自动打开窗口、复制正文并弹出非阻塞引导弹窗提示输入 `/` 手选芯片；LS 不可用时优雅降级为复制纯净正文），`plain` 兼容路径携带非空 `slashPrefix` 时诚实返回 `slashChipActivated: false` 与说明文案；将总览与子任务页「总结经验」按钮由纯文本 `"/learn ..."` 改为无需 UI 芯片即可生效的自包含 `[CT_LEARN_REQUEST]` 结构化复盘指令。
+  - **抗截断双态 Boost 真源拆分（`boostActivated` vs `boostIntended`）**：`plugin/lib/transcript.mjs`（`BOOST_DETECT_VERSION = 3`）区分强真源 `boostActivated`（`[Slash Command]` 展开标记或真实 Boost 子代理；当 `transcript.jsonl` 存在 `<truncated N bytes>` 且尚未命中时，对同目录 `transcript_full.jsonl` 执行有界流式字节核查，仅解析 `USER_INPUT` 行防误报与防大文件 OOM）与弱意图 `boostIntended`（纯文本 `/boost` 头部、标题或台账标注）；联动 `boost.mjs`、`main.mjs`、`ct-hook.mjs`、`ui-logic.mjs`、`views/sessions.mjs` 与 `views/overview.mjs`，已激活显示 `BOOST 已激活` 与 2 层嵌套流水线，未激活显式标琥珀色 `未激活(纯文本)` 并保留在雷达中引导补点激活，绝不假绿。
+  - 将 `'/api/boost/discover'` 加入 `main.mjs` 的 `RPC_API_ROUTES`，消除冷缓存约 1.5s Language Server 查询误记 `slow_api` 警告日志的噪音；同步更新 `SKILL.md`、`model-routing.md`、`templates.md`、`README.md`、`README.en.md` 与 `plugin/README.md`，透明说明常规工具/MCP/`read_file` 加载 `SKILL.md` 100% 可用而 `/` 芯片需在界面点选。
+
 ## [1.11.0] - 2026-12-01
 
 ### Added

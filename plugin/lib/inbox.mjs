@@ -531,7 +531,15 @@ export function evaluateSentinelSweep({
     if (ctrlId && id && sameConvIdPrefix(id, ctrlId)) return;
     const shortId = id ? id.slice(0, 8) : label;
     const upperSt = normalizeStatusHead(status || '');
-    const lastUpdMs = telemetry.lastUpdatedAt ? Date.parse(telemetry.lastUpdatedAt) : 0;
+    const rawUpdMs = telemetry.lastUpdatedAt ? Date.parse(telemetry.lastUpdatedAt) : 0;
+    const effUpdMs = telemetry.effectiveLastUpdatedAt
+      ? Date.parse(telemetry.effectiveLastUpdatedAt)
+      : 0;
+    const lastUpdMs = Math.max(
+      Number.isFinite(rawUpdMs) ? rawUpdMs : 0,
+      Number.isFinite(effUpdMs) ? effUpdMs : 0
+    );
+    const boostRunning = Number(telemetry.boostPipeline?.runningWorkers || 0) > 0;
     const idleMs = lastUpdMs > 0 ? Math.max(0, nowMs - lastUpdMs) : 0;
     const isExplicitErrorStatus = String(telemetry.lastStatus || '').toUpperCase() === 'ERROR';
     const isTerminalToolError =
@@ -544,13 +552,17 @@ export function evaluateSentinelSweep({
       if (id) erroredConvIds.push(id);
       const errStep = telemetry.lastErrorStep || telemetry.maxStepIndex || telemetry.lineCount || 0;
       detected.push({
-        dedupKey: `sentinel:err:${shortId}:${errStep}`,
+        dedupKey: `sentinel:err:${shortId}`,
         priority: 'P0',
         kind: 'worker_error',
         source: 'sentinel',
         convId: id || '',
         title: `[${surface}] ${label} 检测到异常报错`,
-        summary: telemetry.lastError || `尾步状态为 ERROR (步数 ${telemetry.maxStepIndex || telemetry.lineCount})`,
+        summary:
+          telemetry.lastError
+            ? `步数 ${errStep}: ${telemetry.lastError}`
+            : `尾步状态为 ERROR (步数 ${errStep})`,
+        reopenOnUpdate: true,
       });
     }
 
@@ -563,13 +575,14 @@ export function evaluateSentinelSweep({
       if (id) stuckConvIds.push(id);
       const mins = Math.round(idleMs / 60000);
       detected.push({
-        dedupKey: `sentinel:stuck:${shortId}:${telemetry.maxStepIndex || telemetry.lineCount}`,
+        dedupKey: `sentinel:stuck:${shortId}`,
         priority: 'P1',
         kind: 'worker_stuck',
         source: 'sentinel',
         convId: id || '',
         title: `[${surface}] ${label} 疑似卡死 (${mins}m 无推进)`,
-        summary: `已连续 ${mins} 分钟停留在步数 ${telemetry.maxStepIndex || telemetry.lineCount}，建议抽查尾步或止损`,
+        summary: `已连续 ${mins} 分钟停留在步数 ${telemetry.maxStepIndex || telemetry.lineCount}，建议查看进度或干预`,
+        reopenOnUpdate: false,
       });
     }
 
@@ -599,6 +612,7 @@ export function evaluateSentinelSweep({
     if (
       surface === 'topLevel' &&
       upperSt === 'ACTIVE' &&
+      !boostRunning &&
       String(telemetry.lastStatus || '').toUpperCase() === 'DONE' &&
       lastUpdMs > 0 &&
       idleMs >= 60 * 1000
@@ -674,20 +688,34 @@ export function evaluateSentinelSweep({
   let inbox = loadWorkspaceInbox(dataDir, wsReal);
   const hadChanges = detected.length > 0;
   for (const item of detected) {
-    inbox = upsertInboxItem(dataDir, wsReal, { ...item, nowMs, reopenOnUpdate: false });
+    inbox = upsertInboxItem(dataDir, wsReal, {
+      ...item,
+      nowMs,
+      reopenOnUpdate: item.reopenOnUpdate === true,
+    });
   }
   const inboxPath = dataDir && wsReal ? getWorkspaceInboxPath(dataDir, wsReal) : '';
   if (dataDir && wsReal && (hadChanges || inbox.items.length > 0 || existsSync(inboxPath))) {
     inbox = withInboxLock(dataDir, wsReal, () => {
       const latest = loadWorkspaceInbox(dataDir, wsReal);
       const seenCompByConv = new Set();
+      const seenErrByConv = new Set();
+      const seenStuckByConv = new Set();
       for (let idx = latest.items.length - 1; idx >= 0; idx -= 1) {
         const it = latest.items[idx];
         if (!it || it.acked) continue;
-        if (it.source === 'hook' && (it.kind === 'batch_done' || it.kind === 'worker_done')) {
-          const stillEnrolled =
-            it.convId && enrolledTopLevelIds.some((cid) => sameConvIdPrefix(cid, it.convId));
-          if (!stillEnrolled) {
+        if (
+          (it.source === 'hook' || it.source === 'worker') &&
+          (it.kind === 'batch_done' || it.kind === 'worker_done')
+        ) {
+          const isCtrlSelf = ctrlId && it.convId && sameConvIdPrefix(it.convId, ctrlId);
+          const stillRunningTop =
+            it.convId &&
+            !isCtrlSelf &&
+            topLevelActiveConvIds.some((cid) => sameConvIdPrefix(cid, it.convId));
+          const staleOrphan =
+            (!it.convId || isCtrlSelf) && nowMs - Number(it.updatedAt || 0) > 6 * 3600 * 1000;
+          if ((it.convId && !isCtrlSelf && !stillRunningTop) || staleOrphan) {
             it.acked = true;
             it.updatedAt = nowMs;
           }
@@ -707,16 +735,22 @@ export function evaluateSentinelSweep({
         if (it.kind === 'worker_error') {
           const stillErrored =
             it.convId && erroredConvIds.some((cid) => sameConvIdPrefix(cid, it.convId));
-          if (!stillErrored) {
+          const errKey = (it.convId || it.dedupKey.replace(/^sentinel:err:/, '')).slice(0, 8).toLowerCase();
+          if (!stillErrored || (errKey && seenErrByConv.has(errKey))) {
             it.acked = true;
             it.updatedAt = nowMs;
+          } else if (errKey) {
+            seenErrByConv.add(errKey);
           }
         } else if (it.kind === 'worker_stuck') {
           const stillStuck =
             it.convId && stuckConvIds.some((cid) => sameConvIdPrefix(cid, it.convId));
-          if (!stillStuck) {
+          const stuckKey = (it.convId || it.dedupKey.replace(/^sentinel:stuck:/, '')).slice(0, 8).toLowerCase();
+          if (!stillStuck || (stuckKey && seenStuckByConv.has(stuckKey))) {
             it.acked = true;
             it.updatedAt = nowMs;
+          } else if (stuckKey) {
+            seenStuckByConv.add(stuckKey);
           }
         } else if (it.kind === 'worker_compaction') {
           const stillLive =

@@ -56,6 +56,73 @@ export function getRecentWorkspacesPath(dataDir) {
   return join(resolve(dataDir), 'recent-workspaces.json');
 }
 
+function safeHasRegistry(wsDir, dataDir = '') {
+  try {
+    return Boolean(findExistingRegistry(wsDir, { dataDir }));
+  } catch {
+    return false;
+  }
+}
+
+export function isEphemeralSubWorktreePath(wsReal, { dataDir = '', knownRoots = null } = {}) {
+  if (!wsReal || typeof wsReal !== 'string') return false;
+  const norm = wsReal.replace(/\\/g, '/');
+  if (/\/\.git\/worktrees(?:\/|$)/.test(norm) || /\/\.gemini\/[^/]+\/workspaces(?:\/|$)/.test(norm)) {
+    return true;
+  }
+  if (safeHasRegistry(wsReal, dataDir)) return false;
+
+  let hasStandaloneGit = false;
+  try {
+    const dotGitStat = lstatSync(join(wsReal, '.git'));
+    if (dotGitStat.isFile()) return true;
+    hasStandaloneGit = dotGitStat.isDirectory();
+  } catch {
+    hasStandaloneGit = false;
+  }
+
+  const parentDir = dirname(wsReal);
+  const parentBase = basename(parentDir).toLowerCase();
+  if (parentBase === 'workspaces' || parentBase === '.worktrees' || parentBase === 'worktrees') {
+    const grandParent = dirname(parentDir);
+    if (grandParent && grandParent !== parentDir && !hasStandaloneGit) {
+      let grandHasGit = false;
+      try {
+        grandHasGit = existsSync(join(grandParent, '.git'));
+      } catch {
+        grandHasGit = false;
+      }
+      const grandIsKnown = knownRoots instanceof Set ? knownRoots.has(grandParent) : false;
+      if (grandHasGit || grandIsKnown || safeHasRegistry(grandParent, dataDir)) {
+        return true;
+      }
+    }
+  }
+
+  // Filter uninitialized non-git subdirectories (depth 1-3) nested inside an already-known Git or registry root
+  if (!hasStandaloneGit && knownRoots instanceof Set && knownRoots.size > 0) {
+    let ancestor = parentDir;
+    for (let depth = 0; depth < 3; depth += 1) {
+      if (!ancestor || ancestor === wsReal || ancestor === '/') break;
+      if (knownRoots.has(ancestor)) {
+        let ancHasGit = false;
+        try {
+          ancHasGit = existsSync(join(ancestor, '.git'));
+        } catch {
+          ancHasGit = false;
+        }
+        if (ancHasGit || safeHasRegistry(ancestor, dataDir)) {
+          return true;
+        }
+      }
+      const nextAnc = dirname(ancestor);
+      if (!nextAnc || nextAnc === ancestor) break;
+      ancestor = nextAnc;
+    }
+  }
+  return false;
+}
+
 /**
  * Strictly read-only discovery of known workspaces across recent-workspaces.json,
  * persisted inbox metadata, and bounded sibling-directory hash matching.
@@ -64,45 +131,71 @@ export function loadKnownWorkspaces(dataDir, { seedWorkspaces = [], maxEntries =
   const result = [];
   const seen = new Set();
   const matchedHashes = new Set();
+  const knownRoots = new Set();
 
-  const addCandidate = (raw) => {
+  const recentRaw =
+    dataDir && existsSync(dataDir) ? readJsonSafe(getRecentWorkspacesPath(dataDir), []) : [];
+  const wsRoot = dataDir ? join(resolve(dataDir), 'workspaces') : '';
+  const persistedMetaEntries = [];
+  if (wsRoot && existsSync(wsRoot)) {
+    try {
+      for (const ent of readdirSync(wsRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const wsMetaDir = join(wsRoot, ent.name);
+        const inboxRaw = readJsonSafe(join(wsMetaDir, 'inbox.json'), null);
+        const settingsRaw = readJsonSafe(join(wsMetaDir, 'settings.json'), null);
+        const wsFromMeta =
+          (inboxRaw && typeof inboxRaw.workspace === 'string' && inboxRaw.workspace.trim()) ||
+          (settingsRaw && typeof settingsRaw.workspacePath === 'string' && settingsRaw.workspacePath.trim()) ||
+          '';
+        persistedMetaEntries.push({ hash: ent.name, wsFromMeta });
+      }
+    } catch {
+      // ignore unreadable workspaces dir
+    }
+  }
+
+  for (const raw of [
+    ...(Array.isArray(seedWorkspaces) ? seedWorkspaces : []),
+    ...(Array.isArray(recentRaw) ? recentRaw : []),
+    ...persistedMetaEntries.map((e) => e.wsFromMeta),
+  ]) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const norm = normalizeWorkspaceInput(raw, { throwOnInvalid: false });
+    if (norm) knownRoots.add(norm);
+  }
+
+  const addCandidate = (raw, { isSeed = false } = {}) => {
     if (!raw || typeof raw !== 'string') return;
     const wsReal = normalizeWorkspaceInput(raw, { throwOnInvalid: false });
     if (!wsReal || seen.has(wsReal)) return;
     seen.add(wsReal);
     matchedHashes.add(sha256(wsReal).slice(0, 16));
+    if (!isSeed && isEphemeralSubWorktreePath(wsReal, { dataDir, knownRoots })) {
+      return;
+    }
+    knownRoots.add(wsReal);
     result.push(wsReal);
   };
 
   for (const s of Array.isArray(seedWorkspaces) ? seedWorkspaces : []) {
-    addCandidate(s);
+    addCandidate(s, { isSeed: true });
   }
 
   if (!dataDir || !existsSync(dataDir)) {
     return result.slice(0, maxEntries);
   }
 
-  const recentRaw = readJsonSafe(getRecentWorkspacesPath(dataDir), []);
   if (Array.isArray(recentRaw)) {
     for (const item of recentRaw) addCandidate(item);
   }
 
-  const wsRoot = join(resolve(dataDir), 'workspaces');
   const unknownHashes = new Set();
-  if (existsSync(wsRoot)) {
-    try {
-      for (const ent of readdirSync(wsRoot, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;
-        const inboxRaw = readJsonSafe(join(wsRoot, ent.name, 'inbox.json'), null);
-        if (inboxRaw && typeof inboxRaw.workspace === 'string' && inboxRaw.workspace.trim()) {
-          addCandidate(inboxRaw.workspace);
-        }
-        if (!matchedHashes.has(ent.name)) {
-          unknownHashes.add(ent.name);
-        }
-      }
-    } catch {
-      // ignore unreadable workspaces dir
+  for (const entry of persistedMetaEntries) {
+    if (entry.wsFromMeta) {
+      addCandidate(entry.wsFromMeta);
+    } else if (!matchedHashes.has(entry.hash)) {
+      unknownHashes.add(entry.hash);
     }
   }
 
@@ -160,9 +253,23 @@ export function recordKnownWorkspace(dataDir, wsReal, { maxEntries = 24 } = {}) 
   return withFileLockSync(lockPath, () => {
     const recentPath = getRecentWorkspacesPath(dataDir);
     const raw = readJsonSafe(recentPath, []);
-    const existing = Array.isArray(raw)
-      ? raw.filter((item) => typeof item === 'string' && item !== cleanWs && existsSync(item))
+    const candidates = Array.isArray(raw)
+      ? raw
+          .filter((item) => typeof item === 'string' && existsSync(item))
+          .map((item) => normalizeWorkspaceInput(item, { throwOnInvalid: false }))
+          .filter(Boolean)
       : [];
+    const knownRoots = new Set([cleanWs, ...candidates]);
+    const existing = candidates.filter(
+      (item) => item !== cleanWs && !isEphemeralSubWorktreePath(item, { dataDir, knownRoots })
+    );
+    if (isEphemeralSubWorktreePath(cleanWs, { dataDir, knownRoots })) {
+      const pruned = existing.slice(0, maxEntries);
+      if (Array.isArray(raw) && pruned.length !== raw.length) {
+        atomicWriteText(recentPath, `${JSON.stringify(pruned, null, 2)}\n`);
+      }
+      return pruned;
+    }
     const next = [cleanWs, ...existing].slice(0, maxEntries);
     atomicWriteText(recentPath, `${JSON.stringify(next, null, 2)}\n`);
     return next;
@@ -298,6 +405,127 @@ export function resolvePluginDataDir({ env = process.env, hintPath = '' } = {}) 
   return join(appDirs[0], 'plugin_data', 'control-tower');
 }
 
+export function resolveConfigDir({ env = process.env } = {}) {
+  if (env.AGY_CONFIG_DIR && env.AGY_CONFIG_DIR.trim()) {
+    return resolve(env.AGY_CONFIG_DIR.trim());
+  }
+  if (env.GEMINI_CONFIG_DIR && env.GEMINI_CONFIG_DIR.trim()) {
+    return resolve(env.GEMINI_CONFIG_DIR.trim());
+  }
+  return join(getHomeDir(env), '.gemini', 'config');
+}
+
+const PROJECT_INDEX_CACHE_TTL_MS = 5000;
+let projectIndexCache = { dir: '', expiresAt: 0, projects: [], sidecarIds: new Set() };
+
+function loadAntigravityProjectsIndex({ env = process.env } = {}) {
+  const projectsDir = join(resolveConfigDir({ env }), 'projects');
+  const now = Date.now();
+  if (projectIndexCache.dir === projectsDir && now < projectIndexCache.expiresAt) {
+    return projectIndexCache;
+  }
+  const projects = [];
+  const sidecarIds = new Set();
+  if (existsSync(projectsDir)) {
+    try {
+      for (const ent of readdirSync(projectsDir, { withFileTypes: true })) {
+        if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+        const abs = join(projectsDir, ent.name);
+        const raw = readJsonSafe(abs, null);
+        if (!raw || typeof raw !== 'object') continue;
+        const projId = typeof raw.id === 'string' ? raw.id.trim() : '';
+        if (!projId) continue;
+        if (raw.sidecar) {
+          sidecarIds.add(projId);
+          continue;
+        }
+        const folders = [];
+        const seenFolders = new Set();
+        for (const r of Array.isArray(raw.projectResources?.resources)
+          ? raw.projectResources.resources
+          : []) {
+          const uri = String(
+            r?.folderUri ||
+              r?.gitFolder?.folderUri ||
+              r?.localFolder?.folderUri ||
+              r?.workspaceUri ||
+              ''
+          ).trim();
+          if (!uri) continue;
+          let fsPath = uri;
+          if (uri.startsWith('file://')) {
+            try {
+              fsPath = fileURLToPath(uri);
+            } catch {
+              continue;
+            }
+          }
+          const norm =
+            normalizeWorkspaceInput(fsPath, { throwOnInvalid: false }) ||
+            normalizeDriveLetter(resolve(fsPath));
+          if (norm && !seenFolders.has(norm)) {
+            seenFolders.add(norm);
+            folders.push(norm);
+          }
+        }
+        if (folders.length > 0) {
+          let mtimeMs = 0;
+          try {
+            mtimeMs = statSync(abs).mtimeMs || 0;
+          } catch {
+            mtimeMs = 0;
+          }
+          projects.push({
+            id: projId,
+            name: String(raw.name || '').trim(),
+            folders,
+            mtimeMs,
+          });
+        }
+      }
+    } catch {
+      // ignore unreadable projects directory
+    }
+  }
+  projectIndexCache = {
+    dir: projectsDir,
+    expiresAt: now + PROJECT_INDEX_CACHE_TTL_MS,
+    projects,
+    sidecarIds,
+  };
+  return projectIndexCache;
+}
+
+export function isSidecarProjectInConfig(projectId, { env = process.env } = {}) {
+  const clean = String(projectId || '').trim();
+  if (!clean) return false;
+  const idx = loadAntigravityProjectsIndex({ env });
+  return idx.sidecarIds.has(clean);
+}
+
+export function resolveWorkspaceProjectIdFromConfig(wsReal, { env = process.env } = {}) {
+  const targetWs = normalizeWorkspaceInput(wsReal, { throwOnInvalid: false });
+  if (!targetWs) return '';
+  const idx = loadAntigravityProjectsIndex({ env });
+  const matches = idx.projects.filter((p) => p.folders.includes(targetWs));
+  if (matches.length === 0) return '';
+  const targetBaseLower = basename(targetWs).toLowerCase();
+  matches.sort((a, b) => {
+    const aSingle = a.folders.length === 1;
+    const bSingle = b.folders.length === 1;
+    if (aSingle !== bSingle) return aSingle ? -1 : 1;
+    const aPrimary = a.folders[0] === targetWs;
+    const bPrimary = b.folders[0] === targetWs;
+    if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+    const aName = a.name.toLowerCase() === targetBaseLower;
+    const bName = b.name.toLowerCase() === targetBaseLower;
+    if (aName !== bName) return aName ? -1 : 1;
+    if (a.folders.length !== b.folders.length) return a.folders.length - b.folders.length;
+    return b.mtimeMs - a.mtimeMs;
+  });
+  return matches[0].id;
+}
+
 export class PathError extends Error {
   constructor(status, message, extra = null) {
     super(message);
@@ -342,6 +570,7 @@ export function resolveAgentApiSpec({ env = process.env, hintPath = '' } = {}) {
     return {
       file: isNodeScript ? process.execPath : exe,
       prefixArgs: isNodeScript ? [exe, 'agentapi'] : ['agentapi'],
+      available: existsSync(exe),
     };
   }
   const home = env.HOME || env.USERPROFILE || homedir();
@@ -350,7 +579,7 @@ export function resolveAgentApiSpec({ env = process.env, hintPath = '' } = {}) {
     home ? join(resolve(home), '.local', 'bin') : '',
   ];
   const found = resolveCommandExecutable('agentapi', { env, extraDirs });
-  return { file: found || 'agentapi', prefixArgs: [] };
+  return { file: found || 'agentapi', prefixArgs: [], available: Boolean(found) };
 }
 
 export function normalizeWorkspaceInput(raw, { throwOnInvalid = false } = {}) {

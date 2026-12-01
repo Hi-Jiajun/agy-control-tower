@@ -2,14 +2,18 @@
 
 本路由规范依据 Google 官方文档（`ai.google.dev`、`deepmind.google`、`antigravity.google`）及本机 Antigravity `hub-2.35.0+` 实测遥测数据制定，供全局 `control-tower` 在任意工作区统一调用。
 
-> **看板动态可编辑提示**：本文件为插件内置默认基准。用户可在 Control Tower Aux Pane 看板「设置中心」中针对**全局**或**当前工作区**分别自定义 `L0~L4` 默认模型、白名单策略与 `autoLearnMode` 自动学习开关，或在线覆写本路由规范正文；存在覆盖时 `SessionStart` 钩子会自动向现役总控提示生效路径。
+> **看板动态可编辑提示**：本文件为插件内置默认基准。用户可在 Control Tower Aux Pane 看板「设置中心」（「设置 -> 模型与规则 / 当前项目」）中为**每一个任务场景**独立选择模型与按模型真实能力匹配的思考档位（`Neon / Hydrogen`: `Extra High / High / Medium / Low`；`Carbon`: `High / Medium / Low`），也可为 `Orchestrator` 分别自定义**规划模型 + 思考强度**与**执行模型 + 思考强度**，或调整模型范围策略（默认 `compatible` 兼容模式，可一键切为 `strict_gemini4` 纯 Gemini 4 严格模式或 `custom_allowlist` 白名单）及在线覆写本路由规范正文；存在覆盖时 `SessionStart` 钩子会自动向现役总控提示生效路径。
 
 ---
 
-## 1. 明确排除项与配额边界
+## 1. 明确排除项与模型范围策略边界
 
 - **禁用模型**：严禁推荐或调度 **`Gemini 4 Argon`**（含 `Orchestrator (Argon)` / `gemini-pro-orchestrator-argon`）以及 **`Gemini 3.8 Flash` 及以前所有旧代模型**，严禁使用默认低档快捷词 `flash` / `flash_lite`。
-- **默认不用外部模型**：默认不调度 Anthropic（`Claude`）与 OpenAI（`GPT-OSS`）系列模型（若特定工作区通过项目级 `AGENTS.md` 显式授权，则以工作区规定为准）。
+- **`invoke_subagent` 显式继承护栏**：总控在会话内调用 `invoke_subagent`（尤其是 `teamwork` / `DeepCoder` / `DeepInvestigator` / `research`）时，**必须显式传入 `Model="inherit"`**，防止宿主默认配置静默回落到被禁用的 `flash`。
+- **三档模型允许范围（`modelGuardPolicy`）**：
+  1. **`compatible`（兼容模式，开源默认）**：内置推荐纯 Gemini 4 与 `Orchestrator`，同时允许用户在面板自由选用客户端订阅模型（`Claude Opus 5.5`、`Claude Sonnet 5.5`、`GPT-OSS 120B`）或自定义第三方模型；未显式改选时，内置默认任务路由仍保持纯 Gemini 4 与 `Orchestrator`。
+  2. **`strict_gemini4`（仅限 Gemini 4 系列）**：严格锁定仅允许 `Gemini 4 Carbon / Neon / Hydrogen` 与 `Orchestrator`（若项目级 `AGENTS.md` 明确要求纯 Gemini 4，可切换至此档）。
+  3. **`custom_allowlist`（自定义白名单）**：在内置 Gemini 4 基础上仅放行用户显式填入白名单的模型。
 - **配额查验边界**：严禁引用第三方或外部中转配额工具（如 `magpie-quota` 等）判断 Antigravity 模型额度；Antigravity 配额与限流状态一律以 Antigravity 客户端面板或 `swarm{action:"models"}` 实时返回为准。
 
 ---
@@ -50,10 +54,14 @@ Antigravity 客户端在「设置 -> 模型与用量 -> **Orchestrator 设置**�
 
 ---
 
-## 4. 思考档位纪律（默认全最高）
+## 4. 全场景独立思考档位纪律（严格匹配各模型真实档位）
 
-- **默认拉满各自最高思考档**：`Carbon -> High`、`Neon -> XHigh (Extra High)`、`Hydrogen -> XHigh (Extra High)`，`Orchestrator` 的规划层与执行层同样保持对应最高思考档。
-- **`High / Medium / Low` 仅作为降级或极轻机械任务备选**：日常派单不再默认降档牺牲思考精度；仅在遭遇限流、额度紧张或大批量纯正则机械提取时才按第 8 节阶梯下调。
+- **每个场景与每次派单均可独立选档**：看板全部 14 处模型选择器（含独立的 **`深度攻坚 /boost`** 全局与项目覆盖项）均配对独立的思考强度下拉框，严格按客户端与官方模型真实支持的档位联动展示：
+  - **`Gemini 4 Neon` 与 `Gemini 4 Hydrogen`**（四档）：`超高 Extra High`（`xhigh`）、`高思考 High`（`high`）、`中思考 Medium`（`medium`）、`低思考 Low`（`low`）；
+  - **`Gemini 4 Carbon`**（三档，无 `Extra High`）：`高思考 High`（`high`）、`中思考 Medium`（`medium`）、`低思考 Low`（`low`）；
+  - **兼容模式内置订阅模型**：`Claude Opus 5.5` 与 `Claude Sonnet 5.5` 为 `High / Medium / Low` 三档，`GPT-OSS 120B` 固定为 `Medium`；
+  - **自定义外部模型**：开放完整扩展档位（`Auto / Max / Extra High / High / Medium / Low / Minimal / Off`）供外部网关模型按需指定。
+- **`Orchestrator` 规划与执行双阶段独立配档**：在看板选中 `Orchestrator` 时，可分别指定**规划阶段（模型 + 思考强度）**与**执行阶段（模型 + 思考强度）**（如 `Orchestrator (Gemini 4 Carbon (High) -> Gemini 4 Hydrogen (Medium))`），默认拉满各自舒适区最高档，也可针对轻量项目单独调低执行层档位以进一步提速。
 
 ---
 
@@ -64,7 +72,8 @@ Antigravity 客户端在「设置 -> 模型与用量 -> **Orchestrator 设置**�
 | **L0 常驻总控** | 需求受理、新建/续接裁决、资源锁调度、台账维护、裸 ID 速查与换届 | 单模型 **`Gemini 4 Neon (XHigh)`** | `gemini-4-neon-xhigh` | 顶层单窗口长链大开发（单轮 15+ 步）可选 **`Orchestrator (Neon Extra High)`** | 隐藏面优先派遣（原生 `swarm` / `invoke_subagent` / `run_workflow`） |
 | **L1 轻量扫描与归档** | 多源资料检索扇出、大日志筛查、静态/合规审计、收尾归档 | 单模型 **`Gemini 4 Hydrogen (XHigh)`** | `gemini-4-hydrogen-xhigh` | 纯机械筛选限流时可降 `Hydrogen (High)` | 只读子代理（`research`）或只读 `run_workflow` |
 | **L2 常规功能开发** | 常规多文件功能实现、子系统 Bug 排查、单测补齐与局部重构 | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | 含写盘 `run_workflow` 必须用单模型 **`Neon (XHigh)`** / **`Hydrogen (XHigh)`** | 优先原生 `swarm`；默认不开 `/boost` |
-| **L3 跨层疑难硬骨头** | 跨驱动/跨进程崩溃、深层并发竞态、复杂内存/图形错误、长期架构死坑 | **`Orchestrator (Carbon)`** | `gemini-pro-orchestrator` | 极难一镜到底深推用单模型 **`Carbon (High)`**；账号无 `Carbon` 临时替补 **`Orchestrator (Neon Extra High)`** / **`Neon (XHigh)`** | 优先 **`/plan`**；孤立疑难死坑叠加 **`/boost`** |
+| **L3 跨层疑难硬骨头** | 跨驱动/跨进程崩溃、深层并发竞态、复杂内存/图形错误、长期架构死坑 | **`Orchestrator (Carbon)`** | `gemini-pro-orchestrator` | 极难一镜到底深推用单模型 **`Carbon (High)`**；账号无 `Carbon` 临时替补 **`Orchestrator (Neon Extra High)`** / **`Neon (XHigh)`** | 优先 **`/plan`**；需多轮深挖证伪直接切 **`/boost`** |
+| **Boost 深度攻坚** | 大型多子系统逆向/源码审计、开源替代调研、准备下「不可解/硬限制」结论前的独立证伪复核 | 单模型 **`Gemini 4 Neon (XHigh)`**（`boostModel` 独立配置） | `gemini-4-neon-xhigh` | 极复杂跨层架构可切单模型 **`Carbon (High)`** 或 **`Orchestrator (Carbon)`** | 看板总览/子任务/路线图一键 **`/boost`**；外部 `/boost` 会话可一键「结论汇回总控」 |
 | **L4 多路合流与发布** | 多模块集成、全量打包构建、独立离线验收与里程碑发布 | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | 复杂跨仓冲突升 **`Orchestrator (Carbon)`**；含写盘 `run_workflow` 用单模型 **`Neon (XHigh)`** | 多路并行用原生 **`swarm`**；跨多天工程用 **`/teamwork`**；过夜无人值守用 **`/goal`** |
 
 ---
@@ -75,7 +84,7 @@ Antigravity 客户端在「设置 -> 模型与用量 -> **Orchestrator 设置**�
 | --- | --- | --- |
 | **原生 `swarm`** | **总控调用 `swarm{action:"add"}` 时必须显式传入 `model` 参数**：<br>- 常规编码 / 复合验证 worker -> **`gemini-pro-orchestrator-neon`**（`Orchestrator (Neon)`）<br>- 跨层架构攻坚 / 疑难根因 worker -> **`gemini-pro-orchestrator`**（`Orchestrator (Carbon)`）<br>- 纯只读调研 / 批量检索 / 轻量核验 worker -> **`gemini-4-hydrogen-xhigh`**（单模型高速直出） | 原生 `swarm` 已实测支持 `gemini-pro-orchestrator-neon` 与 `gemini-pro-orchestrator`；显式配模让每个 worker 留在对应舒适区，避免全部混用同一重型单模型拖慢速度。遇单个 worker 配额耗尽用 `swarm{action:"model"}` 平滑切换且切后不来回横跳 |
 | **`/plan`** | 与 **`Orchestrator (Neon Extra High)`** / **`Orchestrator (Carbon)`** 天然契合 | 规划轮一次做足只读核查并写透精确文件、符号与验收命令，让执行层一气呵成减少切回规划层 |
-| **`/boost`** | 仅限孤立 L3 硬骨头或高风险架构攻坚，配 **`Orchestrator (Carbon)`** 或单模型 **`Carbon (High)`** | 常规 L1/L2 严禁滥用 `/boost`；账号无 `Carbon` 时临时替补 `Orchestrator (Neon Extra High)` / `Neon (XHigh)` |
+| **`/boost`** | 独立配置项 **`boostModel`**，默认单模型 **`Gemini 4 Neon (XHigh)`**（高速多路深度调研与复核），高难底层亦可切 **`Carbon (High)`**；内部调用 `invoke_subagent` 须显式传 **`Model="inherit"`** | 公开 API 不会将纯文本 `"/boost"` 解析为结构化芯片（但常规工具、MCP 与 `read_file` 加载 `SKILL.md` 100% 正常可用）：无人值守走看板「总控内执行」（`[CT_BOOST_DISPATCH]`），独立窗口走「空白预建」（`CreateConversation` 省略 `prompt`）后在输入框输入 `/` 手选 `boost` 芯片粘贴纯净正文。适用于三大高价值场景：① 跨层疑难根因审计；② 准备判定某路线「不可能/硬墙」前的二轮独立证伪；③ 多子系统开源替代与架构方案深挖 |
 | **`/teamwork`** | 架构统筹用 **`Orchestrator (Carbon)`**，各并行实现与测试子线用 **`Orchestrator (Neon Extra High)`**，纯只读检索子线用 **`Hydrogen (XHigh)`** | 兼顾规划深度、执行速度与配额效率 |
 | **`/goal`** | 常规长程无人值守首选 **`Orchestrator (Neon Extra High)`**；极高难度系统攻坚升 **`Orchestrator (Carbon)`** | 阶段性规划复核 + 高速执行闭环 |
 | **`run_workflow`** | 含 `self` 写盘编排**必须用单模型**（`gemini-4-neon-xhigh` / `gemini-4-hydrogen-xhigh`）；纯只读 `research` 扇出用 **`gemini-4-hydrogen-xhigh`** | 规避 `Orchestrator` 双模型 `[plan review due]` 钩子阻塞无交互写盘 worker |

@@ -436,13 +436,15 @@ export function runSkillEval() {
     },
     {
       id: 'EVAL-17',
-      title: '全最高思考 Orchestrator 舒适区路由、Swarm 显式配模与智能双触发 /learn 审批边界',
+      title: '每场景独立模型与思考强度路由、Swarm 显式配模与智能双触发 /learn 审批边界',
       run() {
         assert.equal(DEFAULT_GLOBAL_SETTINGS.l0ControllerModel, 'Gemini 4 Neon (XHigh)');
         assert.equal(DEFAULT_GLOBAL_SETTINGS.l1LightModel, 'Gemini 4 Hydrogen (XHigh)');
         assert.equal(DEFAULT_GLOBAL_SETTINGS.l2StandardModel, 'Orchestrator (Neon Extra High)');
-        assert.equal(DEFAULT_GLOBAL_SETTINGS.l3DeepModel, 'Orchestrator (Carbon)');
+        assert.equal(DEFAULT_GLOBAL_SETTINGS.l3DeepModel, 'Gemini 4 Carbon (High)');
         assert.equal(DEFAULT_GLOBAL_SETTINGS.l4IntegrationModel, 'Orchestrator (Neon Extra High)');
+        assert.equal('defaultThinkingLevel' in DEFAULT_GLOBAL_SETTINGS, false);
+        assert.equal('orchestratorProfile' in DEFAULT_GLOBAL_SETTINGS, false);
         assert.equal(DEFAULT_GLOBAL_SETTINGS.autoLearnMode, 'smart_proposal');
         assert.equal(validateDispatchModel('gemini-4-hydrogen-tiered-xhigh').ok, true);
         assert.ok(

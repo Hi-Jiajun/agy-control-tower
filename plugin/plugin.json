@@ -1,15 +1,15 @@
 {
   "name": "control-tower",
   "displayName": "Control Tower",
-  "version": "1.11.0",
-  "description": "Universal Chief-of-Staff coordinator for Google Antigravity: hidden-surface-first multi-agent dispatch (Swarm / Subagent / Workflow), zero-token Sentinel & Focus Gate inbox, single-slot resource leases, 3-tier Roadmap DAG, and a native Antigravity real-time SSE Aux Pane.",
+  "version": "1.12.0",
+  "description": "Universal Chief-of-Staff coordinator for Google Antigravity: hidden-surface-first multi-agent dispatch, per-scenario independent thinking & dual-stage Orchestrator controls, zero-token Sentinel & Focus Gate inbox, multi-slot resource leases, 3-tier Roadmap DAG, and 1-click redacted diagnostics.",
   "author": "Hi-Jiajun",
   "homepage": "https://github.com/Hi-Jiajun/agy-control-tower",
   "repository": "https://github.com/Hi-Jiajun/agy-control-tower",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "启用 control-tower 总控规程，对当前工作区执行纯只读冷启动盘点，并初始化或核对 SESSION-REGISTRY.md。",
-    "按 control-tower 隐藏面优先规范评估新需求：调用 ask_question 推荐最优执行面（原生 swarm / invoke_subagent / run_workflow / 白名单直派）与舒适区模型配比。",
-    "核查当前工作区后台优先级信箱、活跃执行面与路线图就绪分支，汇总阶段进展或生成总控换届交接卡。"
+    "启用 control-tower 总控规程，对当前项目做一次纯只读摸底，初始化或核对 SESSION-REGISTRY.md 并登记当前会话为现役总控。",
+    "帮我拆解接下来的开发需求，按后台优先策略（Swarm / 子代理 / 工作流）与当前配置的模型和思考强度给出推荐派发方案。",
+    "检查当前项目的后台提醒收件箱、运行中子任务与路线图就绪节点，汇总阶段进展或生成换届交接单。"
   ]
 }

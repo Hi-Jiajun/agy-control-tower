@@ -57,7 +57,7 @@ test('Phase 2: Inbox Focus Gate, priority ordering, passive digest, and zero-tok
     assert.equal(focusedGate.mode, 'focused');
     assert.equal(focusedGate.isForegroundBusy, true);
     assert.equal(focusedGate.shouldInterruptFor('P2'), false);
-    assert.ok(formatFocusGateBadge(focusedGate).text.includes('前台聚焦防打扰'));
+    assert.ok(formatFocusGateBadge(focusedGate).text.includes('对话免打扰'));
 
     const idleGate = evaluateFocusGate(loadWorkspaceInbox(dataDir, ws).focus, {
       nowMs: now + 300_000,
@@ -125,7 +125,7 @@ test('Phase 2: Inbox Focus Gate, priority ordering, passive digest, and zero-tok
 
     // Deduplication check: repeated sweep does not double-add items
     upsertInboxItem(dataDir, ws, {
-      dedupKey: `sentinel:stuck:${wStuck.slice(0, 8)}:5`,
+      dedupKey: `sentinel:stuck:${wStuck.slice(0, 8)}`,
       priority: 'P1',
       title: 'duplicate',
       summary: 'same',

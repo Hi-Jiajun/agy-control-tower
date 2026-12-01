@@ -8,7 +8,7 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import {
   atomicWriteText,
   isInsideDir,
@@ -31,6 +31,11 @@ const WORKER_STALE_TTL_MS = 14 * 24 * 3600 * 1000;
 const PENDING_DONE_TTL_MS = 24 * 3600 * 1000;
 const ATTENTION_MAX_ENTRIES = 20;
 const COMPACTION_ACC_VERSION = 2;
+const BOOST_DETECT_VERSION = 3;
+const FULL_TRANSCRIPT_MAX_SCAN_BYTES = 16 * 1024 * 1024;
+const FULL_TRANSCRIPT_HEAD_BYTES = 4 * 1024 * 1024;
+const FULL_TRANSCRIPT_MAX_LINE_BYTES = 512 * 1024;
+const FULL_TRANSCRIPT_OVERLAP_CHARS = 256;
 
 export const HEX_CONV_ID_RE =
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f-]{0,28})$/i;
@@ -299,6 +304,36 @@ function processStepForCompactions(step, acc) {
     acc.lastError = step.error.trim().slice(0, 120);
     acc.lastErrorStep = Number.isInteger(step.step_index) ? step.step_index : acc.lineCount;
   }
+  if (stype === 'USER_INPUT') {
+    if (!acc.boostActivated && hasBoostSlashExpansion(step.content)) {
+      acc.boostActivated = true;
+    }
+    if (!acc.rawBoostIntended && hasBoostLeadingCommand(step.content)) {
+      acc.rawBoostIntended = true;
+    }
+    if (!acc.hasTruncatedUserInput && hasTruncatedMarker(step.content)) {
+      acc.hasTruncatedUserInput = true;
+    }
+  } else if (!acc.boostActivated && Array.isArray(step.tool_calls)) {
+    for (const tc of step.tool_calls) {
+      const tname = String(tc?.name || tc?.function?.name || '').trim();
+      if (tname === 'invoke_subagent') {
+        let tcArgs = tc?.args && typeof tc.args === 'object' ? tc.args : null;
+        if (!tcArgs && typeof tc?.function?.arguments === 'string') {
+          try {
+            tcArgs = JSON.parse(tc.function.arguments);
+          } catch {
+            tcArgs = null;
+          }
+        }
+        const tn = tcArgs?.TypeName || tcArgs?.typeName || tcArgs?.type_name || '';
+        if (isBoostSubagentType(tn)) {
+          acc.boostActivated = true;
+          break;
+        }
+      }
+    }
+  }
   if (
     stype.includes('CHECKPOINT') ||
     stype.includes('COMPACTION') ||
@@ -388,6 +423,493 @@ function scanCompactionsRange(fd, startOffset, endOffset, seedAcc) {
   return { lastCompleteOffset, viewAcc };
 }
 
+const BOOST_SUBAGENT_TYPE_RE = /^(?:DeepInvestigator|DeepCoder|DeepResearcher|Boost|CodingWorker|ImprovementWorker|ResearchWorker|InvestigationWorker)/i;
+const BOOST_SLASH_EXPANSION_RE = /\/boost\s+is\s+a\s+\[Slash Command\]|<command-name>\s*\/boost\s*<\/command-name>/i;
+const TRUNCATED_MARKER_RE = /<truncated\s+\d+\s+bytes>/i;
+const BOOST_LEADING_MENTION_PAT = '(?:@\\[[^\\]\\r\\n]{1,200}\\]\\s*|@[^\\s@\\[\\]<>]+\\s+)';
+const BOOST_LEADING_CMD_RE = new RegExp(
+  `^(?:\\*{0,2}task\\*{0,2}\\s*[:：]\\s*)?(?:${BOOST_LEADING_MENTION_PAT})*(?:\\*{0,2}task\\*{0,2}\\s*[:：]\\s*)?\\/boost(?=$|[\\s:：,，;；!！?？\\])）】])`,
+  'i'
+);
+
+export function isBoostSubagentType(typeName) {
+  return BOOST_SUBAGENT_TYPE_RE.test(String(typeName || '').trim());
+}
+
+export function hasBoostSlashExpansion(text) {
+  const raw = String(text || '');
+  if (!raw) return false;
+  return BOOST_SLASH_EXPANSION_RE.test(raw);
+}
+
+export function hasBoostLeadingCommand(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const unwrapped = stripSystemMessageEnvelope(raw);
+  const reqMatch = unwrapped.match(/^<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+  const body = (reqMatch ? reqMatch[1] : unwrapped.replace(/^<USER_REQUEST>\s*/i, '')).trim();
+  return BOOST_LEADING_CMD_RE.test(body.slice(0, 2048));
+}
+
+export function hasTruncatedMarker(text) {
+  const raw = String(text || '');
+  if (!raw) return false;
+  return TRUNCATED_MARKER_RE.test(raw);
+}
+
+export function hasBoostCommandText(text) {
+  return hasBoostSlashExpansion(text) || hasBoostLeadingCommand(text);
+}
+
+function statSiblingFullTranscript(tp) {
+  if (!tp || basename(tp) !== 'transcript.jsonl') {
+    return { exists: false, path: '', size: 0, mtimeMs: 0 };
+  }
+  try {
+    const tpReal = realpathSync(tp);
+    const logDirReal = dirname(tpReal);
+    const fullCand = join(logDirReal, 'transcript_full.jsonl');
+    if (!existsSync(fullCand)) {
+      return { exists: false, path: '', size: 0, mtimeMs: 0 };
+    }
+    const fullReal = realpathSync(fullCand);
+    if (!isInsideDir(logDirReal, fullReal)) {
+      return { exists: false, path: '', size: 0, mtimeMs: 0 };
+    }
+    const st = statSync(fullReal);
+    if (!st.isFile()) {
+      return { exists: false, path: '', size: 0, mtimeMs: 0 };
+    }
+    return {
+      exists: true,
+      path: fullReal,
+      size: st.size,
+      mtimeMs: Math.trunc(st.mtimeMs || 0),
+    };
+  } catch {
+    return { exists: false, path: '', size: 0, mtimeMs: 0 };
+  }
+}
+
+function testEscapedSlashExpansion(rawChunk) {
+  if (!rawChunk) return false;
+  const decoded = rawChunk
+    .replace(/\\\//g, '/')
+    .replace(/\\u003c/gi, '<')
+    .replace(/\\u003e/gi, '>')
+    .replace(/\\u002f/gi, '/')
+    .replace(/\\u005b/gi, '[')
+    .replace(/\\u005d/gi, ']')
+    .replace(/\\(?:n|r|t)/g, ' ');
+  return BOOST_SLASH_EXPANSION_RE.test(decoded);
+}
+
+/**
+ * Streaming byte-level scanner that extracts only the top-level JSON `"type"` string value,
+ * ignoring nested objects/arrays and escaped quotes inside string values (UTF-8 safe).
+ */
+function createTopLevelTypeScanner() {
+  let phase = 'before_root';
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let inString = false;
+  let escaped = false;
+  let keyStr = '';
+  let keyOverflow = false;
+  let valStr = '';
+  let valOverflow = false;
+  let topType = '';
+  let done = false;
+
+  const isWs = (b) => b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d;
+
+  return {
+    get type() {
+      return topType;
+    },
+    get resolved() {
+      return done;
+    },
+    feed(seg) {
+      if (done || !seg || seg.length === 0) return topType;
+      for (let i = 0; i < seg.length; i += 1) {
+        const b = seg[i];
+        if (phase === 'before_root') {
+          if (isWs(b)) continue;
+          if (b === 0x7b) {
+            braceDepth = 1;
+            phase = 'seek_key';
+          } else {
+            topType = '__invalid__';
+            done = true;
+            break;
+          }
+        } else if (phase === 'seek_key') {
+          if (isWs(b) || b === 0x2c) continue;
+          if (b === 0x22) {
+            keyStr = '';
+            keyOverflow = false;
+            escaped = false;
+            phase = 'read_key';
+          } else {
+            topType = '__invalid__';
+            done = true;
+            break;
+          }
+        } else if (phase === 'read_key') {
+          if (escaped) {
+            escaped = false;
+            keyOverflow = true;
+          } else if (b === 0x5c) {
+            escaped = true;
+            keyOverflow = true;
+          } else if (b === 0x22) {
+            phase = !keyOverflow && keyStr === 'type' ? 'seek_colon' : 'skip_val';
+            inString = false;
+            escaped = false;
+          } else if (!keyOverflow) {
+            if (keyStr.length < 16 && b >= 0x20 && b < 0x7f) {
+              keyStr += String.fromCharCode(b);
+            } else {
+              keyOverflow = true;
+            }
+          }
+        } else if (phase === 'seek_colon') {
+          if (isWs(b)) continue;
+          if (b === 0x3a) {
+            phase = 'seek_val';
+          } else {
+            topType = '__invalid__';
+            done = true;
+            break;
+          }
+        } else if (phase === 'seek_val') {
+          if (isWs(b)) continue;
+          if (b === 0x22) {
+            valStr = '';
+            valOverflow = false;
+            escaped = false;
+            phase = 'read_val';
+          } else {
+            topType = '__non_string__';
+            done = true;
+            break;
+          }
+        } else if (phase === 'read_val') {
+          if (escaped) {
+            escaped = false;
+            valOverflow = true;
+          } else if (b === 0x5c) {
+            escaped = true;
+            valOverflow = true;
+          } else if (b === 0x22) {
+            topType = valOverflow ? '__long__' : valStr;
+            done = true;
+            break;
+          } else if (!valOverflow) {
+            if (valStr.length < 32 && b >= 0x20 && b < 0x7f) {
+              valStr += String.fromCharCode(b);
+            } else {
+              valOverflow = true;
+            }
+          }
+        } else if (phase === 'skip_val') {
+          if (inString) {
+            if (escaped) {
+              escaped = false;
+            } else if (b === 0x5c) {
+              escaped = true;
+            } else if (b === 0x22) {
+              inString = false;
+            }
+          } else if (b === 0x22) {
+            inString = true;
+            escaped = false;
+          } else if (b === 0x7b) {
+            braceDepth += 1;
+          } else if (b === 0x7d) {
+            braceDepth -= 1;
+            if (braceDepth <= 0) {
+              topType = '__missing__';
+              done = true;
+              break;
+            }
+          } else if (b === 0x5b) {
+            bracketDepth += 1;
+          } else if (b === 0x5d) {
+            if (bracketDepth > 0) bracketDepth -= 1;
+          } else if (b === 0x2c && braceDepth === 1 && bracketDepth === 0) {
+            phase = 'seek_key';
+          }
+        }
+      }
+      return topType;
+    },
+  };
+}
+
+function scanFullTranscriptRangeForBoost(
+  fd,
+  startOffset,
+  endOffset,
+  { skipFirstPartial = false, isEofRange = false, maxLineBytes = FULL_TRANSCRIPT_MAX_LINE_BYTES } = {}
+) {
+  const buf = Buffer.allocUnsafe(CHUNK_BYTES);
+  let pos = startOffset;
+  let skippingFirst = skipFirstPartial;
+  // 'unknown' | 'user_input' | 'stream_user_input' | 'stream_unknown' | 'skip'
+  let lineMode = 'unknown';
+  let lineBufs = [];
+  let lineBytes = 0;
+  let tailOverlap = '';
+  let pendingExpansionHit = false;
+  let typeScanner = null;
+
+  const resetLine = () => {
+    lineMode = 'unknown';
+    lineBufs = [];
+    lineBytes = 0;
+    tailOverlap = '';
+    pendingExpansionHit = false;
+    typeScanner = null;
+  };
+
+  const inspectCompleteBufferedLine = (extraSeg) => {
+    const fullBuf =
+      lineBufs.length === 0
+        ? extraSeg
+        : extraSeg && extraSeg.length > 0
+          ? Buffer.concat([...lineBufs, extraSeg])
+          : Buffer.concat(lineBufs);
+    if (!fullBuf || fullBuf.length === 0) return false;
+    if (!fullBuf.includes('USER_INPUT') && !fullBuf.includes('user_input')) {
+      return false;
+    }
+    const lineStr = fullBuf.toString('utf8').trim();
+    if (!lineStr) return false;
+    try {
+      const step = JSON.parse(lineStr);
+      if (step && typeof step === 'object' && String(step.type || '').toUpperCase() === 'USER_INPUT') {
+        return hasBoostSlashExpansion(step.content);
+      }
+    } catch {
+      // skip malformed line
+    }
+    return false;
+  };
+
+  const updateTypeMode = (seg) => {
+    if (!typeScanner) {
+      typeScanner = createTopLevelTypeScanner();
+      for (const prev of lineBufs) {
+        typeScanner.feed(prev);
+        if (typeScanner.resolved) break;
+      }
+    }
+    if (!typeScanner.resolved && seg && seg.length > 0) {
+      typeScanner.feed(seg);
+    }
+    if (typeScanner.resolved) {
+      if (typeScanner.type.toUpperCase() === 'USER_INPUT') {
+        if (lineMode === 'stream_unknown') {
+          lineMode = 'stream_user_input';
+          if (pendingExpansionHit) return true;
+        } else {
+          lineMode = 'user_input';
+        }
+      } else {
+        lineMode = 'skip';
+        lineBufs = [];
+        tailOverlap = '';
+        pendingExpansionHit = false;
+      }
+    }
+    return false;
+  };
+
+  const feedPartialSegment = (seg) => {
+    if (!seg || seg.length === 0) return false;
+    if (lineMode === 'skip') return false;
+    if (lineMode === 'stream_user_input') {
+      const combined = tailOverlap + seg.toString('utf8');
+      if (testEscapedSlashExpansion(combined)) return true;
+      tailOverlap = combined.slice(-FULL_TRANSCRIPT_OVERLAP_CHARS);
+      return false;
+    }
+    if (lineMode === 'stream_unknown') {
+      if (updateTypeMode(seg)) return true;
+      if (lineMode === 'skip') return false;
+      if (!pendingExpansionHit) {
+        const combined = tailOverlap + seg.toString('utf8');
+        if (testEscapedSlashExpansion(combined)) {
+          if (lineMode === 'stream_user_input') return true;
+          pendingExpansionHit = true;
+          tailOverlap = '';
+        } else {
+          tailOverlap = combined.slice(-FULL_TRANSCRIPT_OVERLAP_CHARS);
+        }
+      }
+      return false;
+    }
+
+    if (lineMode === 'unknown') {
+      updateTypeMode(seg);
+      if (lineMode === 'skip') return false;
+    }
+
+    lineBufs.push(Buffer.from(seg));
+    lineBytes += seg.length;
+
+    if (lineBytes > maxLineBytes) {
+      const text = Buffer.concat(lineBufs).toString('utf8');
+      lineBufs = [];
+      const hit = testEscapedSlashExpansion(text);
+      if (lineMode === 'user_input') {
+        if (hit) return true;
+        tailOverlap = text.slice(-FULL_TRANSCRIPT_OVERLAP_CHARS);
+        lineMode = 'stream_user_input';
+      } else {
+        pendingExpansionHit = hit;
+        tailOverlap = hit ? '' : text.slice(-FULL_TRANSCRIPT_OVERLAP_CHARS);
+        lineMode = 'stream_unknown';
+      }
+    }
+    return false;
+  };
+
+  const finishLineWithSegment = (seg) => {
+    let hit = false;
+    if (lineMode === 'stream_user_input') {
+      const combined = tailOverlap + (seg && seg.length > 0 ? seg.toString('utf8') : '');
+      hit = pendingExpansionHit || testEscapedSlashExpansion(combined);
+    } else if (lineMode === 'stream_unknown') {
+      if (seg && seg.length > 0) {
+        hit = feedPartialSegment(seg);
+      } else if (typeScanner?.resolved && typeScanner.type.toUpperCase() === 'USER_INPUT') {
+        hit = pendingExpansionHit;
+      }
+    } else if (lineMode !== 'skip') {
+      const total = lineBytes + (seg ? seg.length : 0);
+      if (total <= maxLineBytes) {
+        hit = inspectCompleteBufferedLine(seg);
+      } else {
+        hit = feedPartialSegment(seg);
+      }
+    }
+    resetLine();
+    return hit;
+  };
+
+  while (pos < endOffset) {
+    const toRead = Math.min(CHUNK_BYTES, endOffset - pos);
+    const n = readSync(fd, buf, 0, toRead, pos);
+    if (n <= 0) break;
+    pos += n;
+
+    let cursor = 0;
+    if (skippingFirst) {
+      const firstNl = buf.subarray(0, n).indexOf(0x0a);
+      if (firstNl < 0) continue;
+      cursor = firstNl + 1;
+      skippingFirst = false;
+    }
+
+    while (cursor < n) {
+      const nlRel = buf.subarray(cursor, n).indexOf(0x0a);
+      if (nlRel >= 0) {
+        const seg = buf.subarray(cursor, cursor + nlRel);
+        if (finishLineWithSegment(seg)) return true;
+        cursor += nlRel + 1;
+      } else {
+        const seg = buf.subarray(cursor, n);
+        if (feedPartialSegment(seg)) return true;
+        cursor = n;
+      }
+    }
+  }
+
+  if (isEofRange && (lineBytes > 0 || lineMode === 'stream_user_input' || lineMode === 'stream_unknown')) {
+    if (finishLineWithSegment(Buffer.alloc(0))) return true;
+  } else if (!isEofRange && lineMode === 'user_input' && lineBufs.length > 0) {
+    // Check already-buffered prefix of a confirmed USER_INPUT line that straddles headEnd
+    if (testEscapedSlashExpansion(Buffer.concat(lineBufs).toString('utf8'))) return true;
+  }
+  return false;
+}
+
+/**
+ * Bounded streaming verification against sibling transcript_full.jsonl for USER_INPUT lines
+ * containing standard /boost [Slash Command] expansion markers when transcript.jsonl was truncated.
+ */
+export function inspectFullTranscriptForBoostActivation(
+  tp,
+  {
+    maxScanBytes = FULL_TRANSCRIPT_MAX_SCAN_BYTES,
+    headBytes = FULL_TRANSCRIPT_HEAD_BYTES,
+    maxLineBytes = FULL_TRANSCRIPT_MAX_LINE_BYTES,
+    siblingStat = null,
+  } = {}
+) {
+  const meta = siblingStat || statSiblingFullTranscript(tp);
+  if (!meta.exists || !meta.path || meta.size <= 0) {
+    return { checked: true, exists: Boolean(meta.exists), size: meta.size || 0, mtimeMs: meta.mtimeMs || 0, activated: false };
+  }
+  const budget = Math.max(CHUNK_BYTES, Number(maxScanBytes) || FULL_TRANSCRIPT_MAX_SCAN_BYTES);
+  const ranges = [];
+  if (meta.size <= budget) {
+    ranges.push({ start: 0, end: meta.size, skipFirstPartial: false, isEofRange: true });
+  } else {
+    const headEnd = Math.min(Math.max(CHUNK_BYTES, Number(headBytes) || FULL_TRANSCRIPT_HEAD_BYTES), Math.floor(budget / 2));
+    const tailBudget = Math.max(0, budget - headEnd);
+    const tailStart = Math.max(headEnd, meta.size - tailBudget);
+    ranges.push({ start: 0, end: headEnd, skipFirstPartial: false, isEofRange: false });
+    if (tailStart < meta.size) {
+      ranges.push({ start: tailStart, end: meta.size, skipFirstPartial: true, isEofRange: true });
+    }
+  }
+
+  let fd;
+  try {
+    fd = openSync(meta.path, 'r');
+    for (const r of ranges) {
+      if (scanFullTranscriptRangeForBoost(fd, r.start, r.end, { ...r, maxLineBytes })) {
+        return { checked: true, exists: true, size: meta.size, mtimeMs: meta.mtimeMs, activated: true };
+      }
+    }
+    return { checked: true, exists: true, size: meta.size, mtimeMs: meta.mtimeMs, activated: false };
+  } catch {
+    return { checked: false, exists: true, size: meta.size, mtimeMs: meta.mtimeMs, activated: false };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function cleanSummarySnippet(text, maxLen = 280) {
+  const s = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*_`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  return s.length > maxLen ? `${s.slice(0, Math.max(16, maxLen - 3))}...` : s;
+}
+
+function pickNewerIso(a, b) {
+  const ta = a ? Date.parse(a) : NaN;
+  const tb = b ? Date.parse(b) : NaN;
+  const va = Number.isFinite(ta) ? ta : 0;
+  const vb = Number.isFinite(tb) ? tb : 0;
+  if (vb > va) return b;
+  if (va > 0) return a;
+  return b || a || '';
+}
+
 /**
  * Inspect transcript.jsonl using head (32KB), tail (64KB), and byte-offset incremental compaction scan.
  */
@@ -404,6 +926,11 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
       lastError: '',
       lastErrorStep: 0,
       compactions: 0,
+      isBoost: false,
+      boostActivated: false,
+      boostIntended: false,
+      hasTruncatedUserInput: false,
+      lastPlannerSummary: '',
     };
   if (!tp || !existsSync(tp)) {
     return { info: emptyInfo, nextCacheEntry: null };
@@ -421,10 +948,41 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
   if (
     cacheEntry &&
     cacheEntry.accVersion === COMPACTION_ACC_VERSION &&
+    cacheEntry.boostVer === BOOST_DETECT_VERSION &&
     cacheEntry.size === fileSize &&
     cacheEntry.mtimeMs === mtimeMs &&
     cacheEntry.info
   ) {
+    if (cacheEntry.info.hasTruncatedUserInput && !cacheEntry.info.boostActivated) {
+      const sib = statSiblingFullTranscript(tp);
+      const sameFull =
+        cacheEntry.fullTranscriptChecked &&
+        Boolean(cacheEntry.fullTranscriptExists) === sib.exists &&
+        Number(cacheEntry.fullTranscriptSize || 0) === sib.size &&
+        Number(cacheEntry.fullTranscriptMtimeMs || 0) === sib.mtimeMs;
+      if (!sameFull) {
+        const fullRes = inspectFullTranscriptForBoostActivation(tp, { siblingStat: sib });
+        const nextActivated = Boolean(fullRes.activated);
+        const rawIntended = Boolean(cacheEntry.acc?.rawBoostIntended || cacheEntry.info.boostIntended);
+        const nextInfo = {
+          ...cacheEntry.info,
+          exists: true,
+          isBoost: nextActivated,
+          boostActivated: nextActivated,
+          boostIntended: !nextActivated && rawIntended,
+        };
+        const nextCache = {
+          ...cacheEntry,
+          fullTranscriptChecked: fullRes.checked,
+          fullTranscriptExists: fullRes.exists,
+          fullTranscriptSize: fullRes.size,
+          fullTranscriptMtimeMs: fullRes.mtimeMs,
+          info: nextInfo,
+          updatedAt: Date.now(),
+        };
+        return { info: nextInfo, nextCacheEntry: nextCache };
+      }
+    }
     return {
       info: { ...cacheEntry.info, exists: true },
       nextCacheEntry: cacheEntry,
@@ -449,6 +1007,7 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
     const canResumeHead =
       cacheEntry &&
       cacheEntry.accVersion === COMPACTION_ACC_VERSION &&
+      cacheEntry.boostVer === BOOST_DETECT_VERSION &&
       cacheEntry.headHash === headHash &&
       Number.isInteger(cacheEntry.offset) &&
       cacheEntry.offset >= 0 &&
@@ -456,6 +1015,11 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
       cacheEntry.acc;
 
     let goal = canResumeHead && typeof cacheEntry.info?.goal === 'string' ? cacheEntry.info.goal : '';
+    let headTailBoostActivated = Boolean(canResumeHead && cacheEntry.info?.boostActivated);
+    let headTailBoostIntended = Boolean(
+      canResumeHead && (cacheEntry.acc?.rawBoostIntended || cacheEntry.info?.boostIntended)
+    );
+    let headTailTruncated = Boolean(canResumeHead && cacheEntry.info?.hasTruncatedUserInput);
     if (!canResumeHead || (!goal && !cacheEntry.headScanned)) {
       const headLen = Math.min(HEAD_BYTES, fileSize);
       const headBuf =
@@ -472,8 +1036,12 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
           if (step && typeof step === 'object') {
             const stype = String(step.type || '').toUpperCase();
             if (stype === 'USER_INPUT') {
-              goal = cleanGoal(step.content || '');
-              if (goal) break;
+              const rawContent = String(step.content || '');
+              if (hasBoostSlashExpansion(rawContent)) headTailBoostActivated = true;
+              if (hasBoostLeadingCommand(rawContent)) headTailBoostIntended = true;
+              if (hasTruncatedMarker(rawContent)) headTailTruncated = true;
+              if (!goal) goal = cleanGoal(rawContent);
+              if (goal && headTailBoostActivated) break;
             }
           }
         } catch {
@@ -496,6 +1064,7 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
     let lastErrorStep = 0;
     let maxStepIndex = 0;
     let sawTailStep = false;
+    let lastPlannerSummary = '';
 
     for (const rawLine of tailLines) {
       const line = rawLine.trim();
@@ -506,6 +1075,39 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
         sawTailStep = true;
         const stype = String(step.type || '').trim().toUpperCase();
         if (stype) lastStepType = stype;
+        if (stype === 'USER_INPUT') {
+          if (hasBoostSlashExpansion(step.content)) headTailBoostActivated = true;
+          if (hasBoostLeadingCommand(step.content)) headTailBoostIntended = true;
+          if (hasTruncatedMarker(step.content)) headTailTruncated = true;
+        }
+        if (stype === 'PLANNER_RESPONSE') {
+          const plannerText =
+            (typeof step.content === 'string' && step.content) ||
+            (typeof step.response === 'string' && step.response) ||
+            (typeof step.text === 'string' && step.text) ||
+            '';
+          if (plannerText.trim()) {
+            const snip = cleanSummarySnippet(plannerText, 280);
+            if (snip) lastPlannerSummary = snip;
+          }
+        }
+        if (Array.isArray(step.tool_calls)) {
+          for (const tc of step.tool_calls) {
+            const tname = String(tc?.name || tc?.function?.name || '').trim();
+            if (tname === 'invoke_subagent') {
+              let tcArgs = tc?.args && typeof tc.args === 'object' ? tc.args : null;
+              if (!tcArgs && typeof tc?.function?.arguments === 'string') {
+                try {
+                  tcArgs = JSON.parse(tc.function.arguments);
+                } catch {
+                  tcArgs = null;
+                }
+              }
+              const tn = tcArgs?.TypeName || tcArgs?.typeName || tcArgs?.type_name || '';
+              if (isBoostSubagentType(tn)) headTailBoostActivated = true;
+            }
+          }
+        }
         if (Number.isInteger(step.step_index) && step.step_index > maxStepIndex) {
           maxStepIndex = step.step_index;
         }
@@ -549,6 +1151,11 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
           lastStepType: cacheEntry.acc.lastStepType || cacheEntry.info?.lastStepType || '',
           lastError: cacheEntry.acc.lastError ?? cacheEntry.info?.lastError ?? '',
           lastErrorStep: cacheEntry.acc.lastErrorStep || cacheEntry.info?.lastErrorStep || 0,
+          boostActivated: Boolean(cacheEntry.acc.boostActivated || cacheEntry.info?.boostActivated),
+          rawBoostIntended: Boolean(cacheEntry.acc.rawBoostIntended || cacheEntry.info?.boostIntended),
+          hasTruncatedUserInput: Boolean(
+            cacheEntry.acc.hasTruncatedUserInput || cacheEntry.info?.hasTruncatedUserInput
+          ),
           prevUsedByModel: { ...(cacheEntry.acc.prevUsedByModel || {}) },
         }
       : {
@@ -563,6 +1170,9 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
           lastStepType: '',
           lastError: '',
           lastErrorStep: 0,
+          boostActivated: false,
+          rawBoostIntended: false,
+          hasTruncatedUserInput: false,
           prevUsedByModel: {},
         };
 
@@ -571,6 +1181,46 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
 
     const resolvedError = sawTailStep ? lastError : viewAcc.lastError || '';
     const resolvedErrorStep = sawTailStep ? lastErrorStep : viewAcc.lastErrorStep || 0;
+
+    let boostActivated = Boolean(
+      headTailBoostActivated || viewAcc.boostActivated || (canResume && cacheEntry.info?.boostActivated)
+    );
+    const rawBoostIntended = Boolean(
+      headTailBoostIntended ||
+        viewAcc.rawBoostIntended ||
+        (canResume && (cacheEntry.acc?.rawBoostIntended || cacheEntry.info?.boostIntended))
+    );
+    const hasTruncatedUserInput = Boolean(
+      headTailTruncated ||
+        viewAcc.hasTruncatedUserInput ||
+        (canResume && cacheEntry.info?.hasTruncatedUserInput)
+    );
+
+    let fullTranscriptChecked = Boolean(canResume && cacheEntry.fullTranscriptChecked);
+    let fullTranscriptExists = Boolean(canResume && cacheEntry.fullTranscriptExists);
+    let fullTranscriptSize = canResume ? Number(cacheEntry.fullTranscriptSize || 0) : 0;
+    let fullTranscriptMtimeMs = canResume ? Number(cacheEntry.fullTranscriptMtimeMs || 0) : 0;
+
+    if (!boostActivated && hasTruncatedUserInput) {
+      const sib = statSiblingFullTranscript(tp);
+      const canReuseFullCheck =
+        fullTranscriptChecked &&
+        fullTranscriptExists === sib.exists &&
+        fullTranscriptSize === sib.size &&
+        fullTranscriptMtimeMs === sib.mtimeMs;
+      if (!canReuseFullCheck) {
+        const fullRes = inspectFullTranscriptForBoostActivation(tp, { siblingStat: sib });
+        fullTranscriptChecked = fullRes.checked;
+        fullTranscriptExists = fullRes.exists;
+        fullTranscriptSize = fullRes.size;
+        fullTranscriptMtimeMs = fullRes.mtimeMs;
+        if (fullRes.activated) {
+          boostActivated = true;
+        }
+      }
+    }
+
+    const boostIntended = !boostActivated && rawBoostIntended;
 
     const info = {
       exists: true,
@@ -584,14 +1234,25 @@ export function inspectTranscript(tp, { cacheEntry = null } = {}) {
       lastError: resolvedError,
       lastErrorStep: resolvedError ? resolvedErrorStep : 0,
       compactions: viewAcc.compactions,
+      isBoost: boostActivated,
+      boostActivated,
+      boostIntended,
+      hasTruncatedUserInput,
+      lastPlannerSummary:
+        lastPlannerSummary || (canResume ? cacheEntry.info?.lastPlannerSummary || '' : ''),
     };
 
     const nextCacheEntry = {
       accVersion: COMPACTION_ACC_VERSION,
+      boostVer: BOOST_DETECT_VERSION,
       size: fileSize,
       mtimeMs,
       headHash,
       headScanned: true,
+      fullTranscriptChecked,
+      fullTranscriptExists,
+      fullTranscriptSize,
+      fullTranscriptMtimeMs,
       offset: nextOffset,
       acc,
       info,
@@ -651,6 +1312,60 @@ function readTailText(filePath, maxBytes) {
       }
     }
   }
+}
+
+export function extractTailInlineReport(tp) {
+  if (!tp || !existsSync(tp)) return null;
+  const tailText = readTailText(tp, TAIL_BYTES);
+  if (!tailText) return null;
+  const lines = tailText.split('\n').filter((l) => l.trim());
+  let lastTurnStart = 0;
+  const steps = [];
+  for (const line of lines) {
+    try {
+      const step = JSON.parse(line);
+      if (step && typeof step === 'object') {
+        if (String(step.type || '').toUpperCase() === 'USER_INPUT') {
+          lastTurnStart = steps.length;
+        }
+        steps.push(step);
+      }
+    } catch {
+      // ignore partial line
+    }
+  }
+  let lastReply = '';
+  for (let i = lastTurnStart; i < steps.length; i += 1) {
+    const step = steps[i];
+    const stype = String(step.type || '').toUpperCase();
+    if (stype === 'USER_INPUT' || stype === 'TOOL_RESULT' || stype === 'SYSTEM_MESSAGE') continue;
+    const raw =
+      typeof step.response === 'string'
+        ? step.response
+        : typeof step.content === 'string'
+          ? step.content
+          : typeof step.text === 'string'
+            ? step.text
+            : '';
+    if (raw.trim()) {
+      lastReply = raw.trim();
+    }
+  }
+  if (!lastReply) return null;
+  for (const rawLine of lastReply.split(/\r?\n/).slice(0, 6)) {
+    const clean = rawLine
+      .trim()
+      .replace(/^[`>*_\-\s]+/, '')
+      .replace(/[`*]+$/, '')
+      .trim();
+    if (clean.startsWith('[CT_REPORT:DECISION]')) {
+      return { kind: 'decision', rawLine: clean.slice(0, 280) };
+    }
+    if (clean.startsWith('[CT_REPORT:DONE]')) {
+      return { kind: 'done', rawLine: clean.slice(0, 280) };
+    }
+  }
+  return null;
 }
 
 export function hasOutboundAgentApiReport(tp, recipientId) {
@@ -846,12 +1561,26 @@ const SUBAGENT_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  */
 export function inspectHiddenSurfaces(
   controllerConvId,
-  { env = process.env, hintPath = '', cacheMap = null } = {}
+  {
+    env = process.env,
+    hintPath = '',
+    cacheMap = null,
+    maxDepth = 2,
+    maxChildrenPerNode = 8,
+    parentIsBoost = false,
+    _depth = 1,
+    _visited = null,
+  } = {}
 ) {
   const empty = { subagents: [], workflows: [] };
   if (!controllerConvId || !isValidConvIdOrPrefix(controllerConvId)) return empty;
   const resolved = resolveBrainTranscript(controllerConvId, { env, hintPath });
   if (resolved.status !== 'ok' || !resolved.path) return empty;
+
+  const ctrlFullLower = String(resolved.conversationId || controllerConvId).toLowerCase();
+  const visited = _visited instanceof Set ? _visited : new Set();
+  if (visited.has(ctrlFullLower)) return empty;
+  visited.add(ctrlFullLower);
 
   const tailText = readTailText(resolved.path, TAIL_BYTES);
   if (!tailText) return empty;
@@ -872,7 +1601,6 @@ export function inspectHiddenSurfaces(
   const workflows = [];
   const seenSub = new Set();
 
-  const ctrlFullLower = String(resolved.conversationId || controllerConvId).toLowerCase();
   const ctrlInputLower = String(controllerConvId).toLowerCase();
 
   for (let i = 0; i < steps.length; i += 1) {
@@ -902,8 +1630,17 @@ export function inspectHiddenSurfaces(
           if (claimedResultIndices.has(j)) continue;
           const nextTcId = String(next.tool_call_id || '').trim();
           if (tcId && nextTcId && tcId !== nextTcId) continue;
-          const content = String(next.content || '');
-          const m = content.match(SUBAGENT_ID_RE);
+          const rawCandidate =
+            typeof next.content === 'string' && next.content
+              ? next.content
+              : typeof next.output === 'string' && next.output
+                ? next.output
+                : typeof next.result === 'string' && next.result
+                  ? next.result
+                  : Array.isArray(next.tool_results)
+                    ? JSON.stringify(next.tool_results).slice(0, 4096)
+                    : '';
+          const m = rawCandidate.match(SUBAGENT_ID_RE);
           if (m) {
             const hitLower = m[0].toLowerCase();
             if (hitLower !== ctrlFullLower && !hitLower.startsWith(ctrlInputLower)) {
@@ -914,24 +1651,85 @@ export function inspectHiddenSurfaces(
             }
           }
         }
+        const argRole = args.Role || args.role || '';
+        const argTypeName = args.TypeName || args.typeName || args.type_name || '';
+        const argModel = args.Model || args.model || '';
+        const argWorkspace = args.Workspace || args.workspace || '';
         const dedup =
-          childId || `${args.Role || args.TypeName || 'sub'}-${step.step_index || i}-${subagents.length}`;
+          childId || `${argRole || argTypeName || 'sub'}-${step.step_index || i}-${subagents.length}`;
         if (seenSub.has(dedup)) continue;
         seenSub.add(dedup);
 
         const tel = childId ? inspectById(childId, { env, hintPath, cacheMap }) : null;
+        const typeName = String(argTypeName || 'self');
+        const isBoost =
+          isBoostSubagentType(typeName) ||
+          Boolean(tel?.boostActivated) ||
+          (Boolean(parentIsBoost) && _depth === 1);
+        let nestedChildren = [];
+        let effectiveLastUpdatedAt = tel?.lastUpdatedAt || String(step.created_at || '');
+        if (childId && isBoost && _depth < maxDepth) {
+          const nested = inspectHiddenSurfaces(childId, {
+            env,
+            hintPath,
+            cacheMap,
+            maxDepth,
+            maxChildrenPerNode,
+            parentIsBoost: isBoost,
+            _depth: _depth + 1,
+            _visited: visited,
+          });
+          nestedChildren = nested.subagents.slice(0, maxChildrenPerNode).map((nc) => ({
+            role: nc.role,
+            typeName: nc.typeName,
+            conversationId: nc.conversationId,
+            status: nc.status,
+            steps: nc.steps,
+            lastUpdatedAt: nc.effectiveLastUpdatedAt || nc.lastUpdatedAt || '',
+            lastError: nc.lastError || '',
+          }));
+          for (const nc of nestedChildren) {
+            effectiveLastUpdatedAt = pickNewerIso(effectiveLastUpdatedAt, nc.lastUpdatedAt);
+          }
+        }
+        const selfStatus = tel?.exists ? tel.lastStatus || resultStatus : resultStatus;
+        const hasRunningNested = nestedChildren.some(
+          (nc) => String(nc.status || '').toUpperCase() === 'RUNNING'
+        );
+        const enrichedTel = tel
+          ? {
+              ...tel,
+              effectiveLastUpdatedAt: pickNewerIso(tel.lastUpdatedAt, effectiveLastUpdatedAt),
+              boostPipeline: isBoost
+                ? {
+                    active: String(selfStatus || '').toUpperCase() === 'RUNNING' || hasRunningNested,
+                    totalWorkers: nestedChildren.length,
+                    runningWorkers: nestedChildren.filter(
+                      (nc) => String(nc.status || '').toUpperCase() === 'RUNNING'
+                    ).length,
+                    completedWorkers: nestedChildren.filter(
+                      (nc) => String(nc.status || '').toUpperCase() === 'DONE'
+                    ).length,
+                    effectiveLastUpdatedAt,
+                  }
+                : undefined,
+            }
+          : null;
         subagents.push({
-          role: String(args.Role || args.TypeName || 'Subagent').slice(0, 60),
-          typeName: String(args.TypeName || 'self'),
-          model: String(args.Model || tel?.lastModel || 'inherit'),
-          workspace: String(args.Workspace || 'inherit'),
+          role: String(argRole || argTypeName || 'Subagent').slice(0, 60),
+          typeName,
+          isBoost,
+          model: String(argModel || tel?.lastModel || 'inherit'),
+          workspace: String(argWorkspace || 'inherit'),
           conversationId: childId,
-          status: tel?.exists ? tel.lastStatus || resultStatus : resultStatus,
+          status: hasRunningNested ? 'RUNNING' : selfStatus,
           steps: tel?.maxStepIndex || tel?.lineCount || 0,
           compactions: tel?.compactions || 0,
           lastUpdatedAt: tel?.lastUpdatedAt || String(step.created_at || ''),
+          effectiveLastUpdatedAt,
           lastError: tel?.lastError || '',
-          telemetry: tel,
+          nestedChildren,
+          telemetry: enrichedTel,
         });
       } else if (name === 'run_workflow') {
         let wfStatus = String(step.status || 'DONE').toUpperCase();
@@ -950,8 +1748,84 @@ export function inspectHiddenSurfaces(
   }
 
   return {
-    subagents: subagents.slice(-8).reverse(),
+    subagents: subagents.slice(-maxChildrenPerNode).reverse(),
     workflows: workflows.slice(-6).reverse(),
+  };
+}
+
+/**
+ * Summarize nested Boost pipeline stages (e.g. DeepInvestigator -> L0 -> ImprovementWorker)
+ * for a top-level session so UI shows live progress and Sentinel avoids stuck false alarms.
+ */
+export function inspectBoostPipeline(convId, { env = process.env, hintPath = '', cacheMap = null } = {}) {
+  if (!convId || !isValidConvIdOrPrefix(convId)) return null;
+  const parentTel = inspectById(convId, { env, hintPath, cacheMap });
+  const hidden = inspectHiddenSurfaces(convId, {
+    env,
+    hintPath,
+    cacheMap,
+    maxDepth: 2,
+    maxChildrenPerNode: 8,
+    parentIsBoost: Boolean(parentTel?.boostActivated),
+  });
+  const boostSubs = hidden.subagents.filter((s) => s.isBoost);
+  if (boostSubs.length === 0) return null;
+
+  let totalWorkers = 0;
+  let runningWorkers = 0;
+  let completedWorkers = 0;
+  let totalSteps = 0;
+  let effectiveLastUpdatedAt = '';
+  const stages = [];
+
+  for (const sub of boostSubs) {
+    totalWorkers += 1;
+    totalSteps += Number(sub.steps || 0);
+    const stUpper = String(sub.status || '').toUpperCase();
+    if (stUpper === 'RUNNING') runningWorkers += 1;
+    else if (stUpper === 'DONE') completedWorkers += 1;
+    effectiveLastUpdatedAt = pickNewerIso(
+      effectiveLastUpdatedAt,
+      sub.effectiveLastUpdatedAt || sub.lastUpdatedAt
+    );
+
+    const nested = Array.isArray(sub.nestedChildren) ? sub.nestedChildren : [];
+    for (const nc of nested) {
+      totalWorkers += 1;
+      totalSteps += Number(nc.steps || 0);
+      const nSt = String(nc.status || '').toUpperCase();
+      if (nSt === 'RUNNING') runningWorkers += 1;
+      else if (nSt === 'DONE') completedWorkers += 1;
+      effectiveLastUpdatedAt = pickNewerIso(effectiveLastUpdatedAt, nc.lastUpdatedAt);
+    }
+
+    stages.push({
+      role: sub.role,
+      typeName: sub.typeName,
+      conversationId: sub.conversationId,
+      status: sub.status,
+      steps: sub.steps,
+      lastUpdatedAt: sub.effectiveLastUpdatedAt || sub.lastUpdatedAt || '',
+      nestedCount: nested.length,
+      nestedStages: nested.map((nc) => ({
+        role: nc.role,
+        typeName: nc.typeName,
+        conversationId: nc.conversationId || '',
+        status: nc.status,
+        steps: nc.steps,
+      })),
+    });
+  }
+
+  return {
+    active: runningWorkers > 0,
+    topCount: boostSubs.length,
+    totalWorkers,
+    runningWorkers,
+    completedWorkers,
+    totalSteps,
+    effectiveLastUpdatedAt,
+    stages,
   };
 }
 
@@ -1106,6 +1980,7 @@ export function loadPluginState(dataDir) {
       workers: {},
       pendingAttention: [],
       pendingSuccessors: {},
+      workspaceProjects: {},
       transcriptCache: {},
     };
   }
@@ -1114,9 +1989,22 @@ export function loadPluginState(dataDir) {
     workers: raw.workers && typeof raw.workers === 'object' ? raw.workers : {},
     pendingAttention: pruneAttentionList(raw.pendingAttention),
     pendingSuccessors: prunePendingSuccessors(raw.pendingSuccessors),
+    workspaceProjects:
+      raw.workspaceProjects && typeof raw.workspaceProjects === 'object'
+        ? raw.workspaceProjects
+        : {},
     transcriptCache:
       raw.transcriptCache && typeof raw.transcriptCache === 'object' ? raw.transcriptCache : {},
   };
+}
+
+function pruneWorkspaceProjects(obj, maxEntries = 64) {
+  if (!obj || typeof obj !== 'object') return {};
+  const entries = Object.entries(obj).filter(
+    ([k, v]) => typeof k === 'string' && k && typeof v === 'string' && v.trim()
+  );
+  const sliced = entries.length > maxEntries ? entries.slice(-maxEntries) : entries;
+  return Object.fromEntries(sliced.map(([k, v]) => [k, v.trim()]));
 }
 
 export function savePluginState(dataDir, state) {
@@ -1131,6 +2019,7 @@ export function savePluginState(dataDir, state) {
     workers: pruneWorkersLru(state?.workers, nowMs, WORKERS_MAX_ENTRIES),
     pendingAttention: prunedAtt,
     pendingSuccessors: prunePendingSuccessors(state?.pendingSuccessors, nowMs),
+    workspaceProjects: pruneWorkspaceProjects(state?.workspaceProjects),
     transcriptCache: pruneTranscriptCacheWithPins(
       state?.transcriptCache,
       prunedControllers,

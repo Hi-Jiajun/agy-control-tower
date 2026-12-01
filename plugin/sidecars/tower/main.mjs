@@ -1,8 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ackInboxItems,
@@ -16,7 +16,9 @@ import {
 } from '../../lib/inbox.mjs';
 import {
   appendFlightEvent,
+  buildDiagnosticReport,
   clearFlightLogs,
+  getFlightLogPath,
   readFlightEvents,
   SLOW_OP_THRESHOLD_MS,
   SLOW_RPC_THRESHOLD_MS,
@@ -27,15 +29,18 @@ import {
   atomicWriteText,
   findExistingRegistry,
   getWorkspaceSettingsDir,
+  isSidecarProjectInConfig,
   loadKnownWorkspaces,
   MANAGED_REGISTRY_VIRTUAL_REL,
   normalizeWorkspaceInput,
   PathError,
   readJsonSafe,
   recordKnownWorkspace,
+  resolveAgentApiSpec,
   resolveAppDataDirs,
   resolvePluginDataDir,
   resolveRegistryTarget,
+  resolveWorkspaceProjectIdFromConfig,
   sha256,
 } from '../../lib/paths.mjs';
 import {
@@ -55,6 +60,7 @@ import {
 } from '../../lib/roadmap.mjs';
 import {
   loadGlobalSettings,
+  loadPluginSettings,
   MODEL_PRESETS,
   normalizeModelForAgentApi,
   resetDocOverride,
@@ -70,6 +76,7 @@ import {
   validateDispatchModel,
 } from '../../lib/settings.mjs';
 import {
+  inspectBoostPipeline,
   inspectById,
   inspectHiddenSurfaces,
   inspectNativeSwarm,
@@ -80,15 +87,24 @@ import {
   updatePluginState,
 } from '../../lib/transcript.mjs';
 import {
+  ALLOWED_DISPATCH_MODES,
   ALLOWED_SLASH_PREFIXES,
+  buildControllerBoostDispatchMessage,
   buildDispatchPayload,
+  buildDraftConversationTitle,
+  buildSlashPlainNotice,
   clearMetadataCache,
   execAgentApiAsync,
   extractConversationIdFromResult,
+  extractConversationProjectInfo,
   getConversationMetadataCached,
+  hasModelToolBoostTag,
   invalidateMetadataCache,
   safePositionalMessage,
+  stripLeadingSlashCommands,
 } from './lib/agentapi.mjs';
+import { createConversationViaLs, hasLsRpcConfig } from './lib/ls-rpc.mjs';
+import { clearBoostDiscoveryCache, handleBoostRoute, isBoostTitle } from './routes/boost.mjs';
 import { handleInboxAndSwarmRoute } from './routes/inbox.mjs';
 import { handleRoadmapRoute } from './routes/roadmap.mjs';
 import { buildMultiWorkspaceOverview, handleWorkspacesRoute } from './routes/workspaces.mjs';
@@ -124,6 +140,9 @@ const RPC_API_ROUTES = new Set([
   '/api/dispatch/create',
   '/api/inbox/deliver',
   '/api/roadmap/node/dispatch-hidden',
+  '/api/roadmap/node/dispatch-boost',
+  '/api/boost/discover',
+  '/api/boost/relay',
   '/api/swarm/cleanup-request',
 ]);
 
@@ -176,7 +195,7 @@ function readPluginMeta() {
   return {
     name: raw?.name || 'control-tower',
     displayName: raw?.displayName || 'Control Tower',
-    version: raw?.version || '1.11.0',
+    version: raw?.version || '1.12.0',
   };
 }
 
@@ -205,10 +224,12 @@ class ControlTowerServer {
   #sentinelTimer;
   #sentinelRunning;
   #workspaceMutexes;
+  #flushInFlight;
   #lastAuthRejectLogAt;
   #sseHub;
   #bundleCache;
   #multiWsCache;
+  #cacheWarmLoaded;
 
   constructor({
     port = Number.parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '0', 10),
@@ -220,10 +241,12 @@ class ControlTowerServer {
     this.#port = port;
     this.#token = token;
     this.#transcriptCache = {};
+    this.#cacheWarmLoaded = false;
     this.#activeWorkspace = '';
     this.#sentinelTimer = null;
     this.#sentinelRunning = false;
     this.#workspaceMutexes = new Map();
+    this.#flushInFlight = new Set();
     this.#lastAuthRejectLogAt = 0;
     this.#bundleCache = null;
     this.#multiWsCache = null;
@@ -248,6 +271,21 @@ class ControlTowerServer {
       ['/views/roadmap.mjs', { file: join(__dirname, 'views', 'roadmap.mjs'), type: 'application/javascript; charset=utf-8' }],
       ['/views/settings.mjs', { file: join(__dirname, 'views', 'settings.mjs'), type: 'application/javascript; charset=utf-8' }],
     ]);
+  }
+
+  #warmTranscriptCacheOnce(dataDir) {
+    if (this.#cacheWarmLoaded) return;
+    this.#cacheWarmLoaded = true;
+    if (!dataDir || !existsSync(dataDir)) return;
+    try {
+      const persisted = loadPluginState(dataDir)?.transcriptCache;
+      if (persisted && typeof persisted === 'object') {
+        this.#transcriptCache = { ...persisted, ...this.#transcriptCache };
+        this.#pruneCache();
+      }
+    } catch {
+      // ignore warmup error
+    }
   }
 
   #pruneCache() {
@@ -340,7 +378,21 @@ class ControlTowerServer {
   #logFlightSafe(entry, { allowCreate = true } = {}) {
     const d = getDataDir();
     if (!allowCreate && !existsSync(d)) return;
-    appendFlightEvent(d, entry);
+    if (appendFlightEvent(d, entry)) {
+      this.#sseHub.notifyDiagnostics({ reason: entry?.event || 'flight_log' });
+    }
+  }
+
+  #computeFlightLogStamp(dataDir) {
+    if (!dataDir) return '0';
+    try {
+      const p = getFlightLogPath(dataDir);
+      if (!existsSync(p)) return '0';
+      const st = statSync(p);
+      return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+    } catch {
+      return '0';
+    }
   }
 
   async #withWorkspaceMutex(wsReal, fn) {
@@ -476,6 +528,11 @@ class ControlTowerServer {
       graph: null,
     };
 
+    const capabilities = {
+      agentapiAvailable: Boolean(resolveAgentApiSpec({ env: process.env }).available),
+      lsRpcAvailable: hasLsRpcConfig(process.env),
+    };
+
     if (!wsReal) {
       const multiWorkspace = this.#getMultiWorkspaceOverview({
         currentWorkspace: '',
@@ -484,6 +541,7 @@ class ControlTowerServer {
       });
       return this.#attachSnapshotSig({
         plugin,
+        capabilities,
         workspace: '',
         recentWorkspaces: recent,
         multiWorkspace,
@@ -524,6 +582,7 @@ class ControlTowerServer {
       });
       return this.#attachSnapshotSig({
         plugin,
+        capabilities,
         workspace: wsReal,
         recentWorkspaces: recent,
         multiWorkspace,
@@ -544,6 +603,7 @@ class ControlTowerServer {
       });
     }
 
+    this.#warmTranscriptCacheOnce(dataDir);
     const content = readFileSync(found.absPath, 'utf8');
     const contentBytes = Buffer.byteLength(content, 'utf8');
     const parsed = parseRegistry(content);
@@ -558,16 +618,50 @@ class ControlTowerServer {
         env: process.env,
         cacheMap: this.#transcriptCache,
       });
+      parsed.controller.boostActivated = Boolean(parsed.controller.telemetry?.boostActivated);
+      parsed.controller.boostIntended = Boolean(parsed.controller.telemetry?.boostIntended);
+    } else {
+      parsed.controller.boostActivated = false;
+      parsed.controller.boostIntended = false;
     }
-    parsed.activeSessions = parsed.activeSessions.map((s) => ({
-      ...s,
-      telemetry: s.conversationId
+    parsed.activeSessions = parsed.activeSessions.map((s) => {
+      const tel = s.conversationId
         ? inspectById(s.conversationId, {
             env: process.env,
             cacheMap: this.#transcriptCache,
           })
-        : null,
-    }));
+        : null;
+      const modelToolBoostHit = hasModelToolBoostTag(s.modelTool);
+      const topicBoostHit = isBoostTitle(s.topic);
+      let boostPipeline = null;
+      if (tel && tel.exists && tel.boostActivated && s.conversationId) {
+        boostPipeline = inspectBoostPipeline(s.conversationId, {
+          env: process.env,
+          cacheMap: this.#transcriptCache,
+        });
+        if (boostPipeline) {
+          const rawMs = tel.lastUpdatedAt ? Date.parse(tel.lastUpdatedAt) : 0;
+          const pipeMs = boostPipeline.effectiveLastUpdatedAt
+            ? Date.parse(boostPipeline.effectiveLastUpdatedAt)
+            : 0;
+          tel.boostPipeline = boostPipeline;
+          tel.effectiveLastUpdatedAt =
+            (Number.isFinite(pipeMs) ? pipeMs : 0) > (Number.isFinite(rawMs) ? rawMs : 0)
+              ? boostPipeline.effectiveLastUpdatedAt
+              : tel.lastUpdatedAt || boostPipeline.effectiveLastUpdatedAt || '';
+        }
+      }
+      const boostActivated = Boolean(tel?.boostActivated || boostPipeline);
+      const boostIntended =
+        !boostActivated && Boolean(tel?.boostIntended || modelToolBoostHit || topicBoostHit);
+      return {
+        ...s,
+        isBoost: boostActivated,
+        boostActivated,
+        boostIntended,
+        telemetry: tel,
+      };
+    });
 
     const nativeSwarm = ctrlId
       ? inspectNativeSwarm(ctrlId, { env: process.env, cacheMap: this.#transcriptCache })
@@ -578,7 +672,17 @@ class ControlTowerServer {
     this.#pruneCache();
 
     const pluginState = loadPluginState(dataDir);
-    const handoverIgnored = Boolean(ctrlId && pluginState.controllers?.[ctrlId]?.handoverIgnored);
+    const ctrlLower = ctrlId.toLowerCase();
+    const handoverIgnored = Boolean(
+      ctrlId &&
+        (pluginState.controllers?.[ctrlId]?.handoverIgnored ||
+          (ctrlLower.length >= 8 &&
+            Object.entries(pluginState.controllers || {}).some(([k, v]) => {
+              if (!v?.handoverIgnored) return false;
+              const kl = String(k || '').trim().toLowerCase();
+              return kl.length >= 8 && (kl.startsWith(ctrlLower) || ctrlLower.startsWith(kl));
+            })))
+    );
     const wsInboxSummary = summarizeInbox(loadWorkspaceInbox(dataDir, wsReal), {
       focusCooldownSec: resolved.plugin.focusCooldownSec,
       activeControllerId: ctrlId,
@@ -602,6 +706,7 @@ class ControlTowerServer {
     const contentOmitted = !includeRawContent && contentBytes > INLINE_RAW_CONTENT_MAX_BYTES;
     return this.#attachSnapshotSig({
       plugin,
+      capabilities,
       workspace: wsReal,
       recentWorkspaces: recent,
       multiWorkspace,
@@ -628,11 +733,32 @@ class ControlTowerServer {
     const sigPayload = JSON.stringify({
       ws: snap.workspace,
       recent: snap.recentWorkspaces,
+      cap: Boolean(snap.capabilities?.agentapiAvailable),
+      lsCap: Boolean(snap.capabilities?.lsRpcAvailable),
       mw: snap.multiWorkspace?.totalUnread,
       mwC: snap.multiWorkspace?.workspaceCount,
       h: snap.hash,
+      arch: snap.parsed?.archivedTotal || 0,
       ctrlTel: snap.parsed?.controller?.telemetry,
-      actTel: (snap.parsed?.activeSessions || []).map((s) => [s.conversationId, s.status, s.telemetry?.maxStepIndex, s.telemetry?.compactions]),
+      actTel: (snap.parsed?.activeSessions || []).map((s) => [
+        s.conversationId,
+        s.status,
+        Boolean(s.boostActivated),
+        Boolean(s.boostIntended),
+        s.telemetry?.maxStepIndex,
+        s.telemetry?.compactions,
+        s.telemetry?.lastStatus,
+        s.telemetry?.lastError,
+        s.telemetry?.effectiveLastUpdatedAt || s.telemetry?.lastUpdatedAt,
+        s.telemetry?.boostPipeline
+          ? [
+              s.telemetry.boostPipeline.active,
+              s.telemetry.boostPipeline.runningWorkers,
+              s.telemetry.boostPipeline.completedWorkers,
+              s.telemetry.boostPipeline.totalSteps,
+            ]
+          : null,
+      ]),
       swarm: snap.nativeSwarm,
       subs: snap.executionSurfaces?.subagents,
       wfs: snap.executionSurfaces?.workflows,
@@ -646,6 +772,7 @@ class ControlTowerServer {
         snap.settings?.docs?.['model-routing.md']?.source,
         snap.settings?.docs?.['templates.md']?.source,
       ],
+      diag: this.#computeFlightLogStamp(getDataDir()),
     });
     snap.stateSig = sha256(sigPayload).slice(0, 16);
     return snap;
@@ -653,8 +780,11 @@ class ControlTowerServer {
 
   async #flushDeferredReceiptForWorkspace(wsReal) {
     if (!wsReal) return false;
+    if (!resolveAgentApiSpec({ env: process.env }).available) return false;
+    if (this.#flushInFlight.has(wsReal)) return false;
     const dataDir = getDataDir();
     if (!existsSync(dataDir)) return false;
+    this.#flushInFlight.add(wsReal);
     try {
       const rawInbox = loadWorkspaceInbox(dataDir, wsReal);
       if (!rawInbox.deferredReceipt) return false;
@@ -664,10 +794,6 @@ class ControlTowerServer {
         pluginRoot: PLUGIN_ROOT,
         env: process.env,
       });
-      const gate = evaluateFocusGate(rawInbox.focus, {
-        focusCooldownSec: resolved.plugin?.focusCooldownSec || 180,
-      });
-      if (gate.isForegroundBusy) return false;
       const found = findExistingRegistry(wsReal, {
         dataDir,
         workspaceSettings: resolved.workspace,
@@ -677,13 +803,32 @@ class ControlTowerServer {
       const ctrlId = String(parsed.controller?.currentControllerId || '').trim();
       if (!ctrlId || !isValidConvIdOrPrefix(ctrlId)) return false;
 
-      await execAgentApiAsync([
-        'send-message',
-        '--title',
-        '[CT延迟阶段回执]',
-        ctrlId,
-        safePositionalMessage(rawInbox.deferredReceipt.message),
-      ]);
+      const ctrlTel = inspectById(ctrlId, {
+        env: process.env,
+        cacheMap: this.#transcriptCache,
+      });
+      const gate = evaluateFocusGate(rawInbox.focus, {
+        focusCooldownSec: resolved.plugin?.focusCooldownSec || 180,
+        controllerLastUpdatedAt: ctrlTel?.lastUpdatedAt || '',
+      });
+      if (gate.isForegroundBusy) return false;
+
+      const preferredConvIds = this.#collectRegistryCandidateConvIds(parsed, [ctrlId]);
+      const resolvedProjId = await this.#resolveProjectId({
+        wsReal,
+        preferredConvIds,
+        dataDir,
+      });
+      await execAgentApiAsync(
+        [
+          'send-message',
+          '--title',
+          '[CT延迟阶段回执]',
+          ctrlId,
+          safePositionalMessage(rawInbox.deferredReceipt.message),
+        ],
+        { projectId: resolvedProjId || undefined, cwd: wsReal }
+      );
       clearDeferredReceipt(dataDir, wsReal);
       updatePluginState(dataDir, (st) => {
         for (const k of rawInbox.deferredReceipt.completedIds || []) {
@@ -700,6 +845,8 @@ class ControlTowerServer {
       return true;
     } catch {
       return false;
+    } finally {
+      this.#flushInFlight.delete(wsReal);
     }
   }
 
@@ -810,19 +957,126 @@ class ControlTowerServer {
     return { dataDir, wsReal, target, content, currentHash, resolved };
   }
 
-  async #resolveProjectId(explicitProjectId = '', fallbackConvId = '') {
-    const direct = String(explicitProjectId || process.env.ANTIGRAVITY_PROJECT_ID || '').trim();
-    if (direct) return direct;
-    const cid = String(fallbackConvId || process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
-    if (!cid || !isValidConvIdOrPrefix(cid)) return '';
-    try {
-      const data = await getConversationMetadataCached(cid);
-      const metaEvent = data?.response?.conversationMetadata || data?.response?.conversation_metadata;
-      const meta = metaEvent?.metadata;
-      return String(meta?.projectId || meta?.project_id || '').trim();
-    } catch {
+  #isSyntheticSidecarProject(projId) {
+    const clean = String(projId || '').trim();
+    if (!clean) return false;
+    const sidecarOwn = process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+      ? String(process.env.ANTIGRAVITY_PROJECT_ID || '').trim()
+      : '';
+    if (sidecarOwn && clean === sidecarOwn) return true;
+    return isSidecarProjectInConfig(clean, { env: process.env });
+  }
+
+  #resolveFullConversationId(cidOrPrefix) {
+    const raw = String(cidOrPrefix || '').trim();
+    if (!raw || !isValidConvIdOrPrefix(raw)) return '';
+    if (raw.length === 36) return raw;
+    const found = resolveBrainTranscript(raw, { env: process.env });
+    return found.status === 'ok' && found.conversationId ? found.conversationId : raw;
+  }
+
+  #collectRegistryCandidateConvIds(parsedReg, extraIds = []) {
+    const out = [];
+    const seen = new Set();
+    const push = (val) => {
+      const s = String(val || '').trim();
+      if (!s || !isValidConvIdOrPrefix(s) || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    for (const id of extraIds) push(id);
+    if (parsedReg?.controller?.currentControllerId) {
+      push(parsedReg.controller.currentControllerId);
+    }
+    const history = Array.isArray(parsedReg?.controller?.handoverHistory)
+      ? [...parsedReg.controller.handoverHistory].reverse()
+      : [];
+    for (const h of history) push(h?.conversationId);
+    for (const s of Array.isArray(parsedReg?.activeSessions) ? parsedReg.activeSessions : []) {
+      push(s?.conversationId);
+    }
+    return out;
+  }
+
+  async #resolveProjectId({
+    explicitProjectId = '',
+    wsReal = '',
+    preferredConvIds = [],
+    fallbackConvId = '',
+    dataDir = '',
+    allowSidecarFallback = true,
+    logFallback = true,
+  } = {}) {
+    const explicit = String(explicitProjectId || '').trim();
+    if (explicit && !this.#isSyntheticSidecarProject(explicit)) {
+      return explicit;
+    }
+
+    const canProbeMetadata = Boolean(resolveAgentApiSpec({ env: process.env }).available);
+    if (canProbeMetadata) {
+      for (const rawCid of preferredConvIds.slice(0, 4)) {
+        const fullCid = this.#resolveFullConversationId(rawCid);
+        if (!fullCid) continue;
+        try {
+          const data = await getConversationMetadataCached(fullCid, { timeoutMs: 4000 });
+          const { projectId, workspacePaths } = extractConversationProjectInfo(data);
+          if (!projectId || this.#isSyntheticSidecarProject(projectId)) continue;
+          if (wsReal && workspacePaths.length > 0 && !workspacePaths.includes(wsReal)) {
+            continue;
+          }
+          return projectId;
+        } catch {
+          // try next candidate
+        }
+      }
+    }
+
+    if (wsReal) {
+      const cfgProj = resolveWorkspaceProjectIdFromConfig(wsReal, { env: process.env });
+      if (cfgProj && !this.#isSyntheticSidecarProject(cfgProj)) {
+        return cfgProj;
+      }
+    }
+
+    if (wsReal && dataDir) {
+      const wsHash = sha256(wsReal).slice(0, 16);
+      const st = loadPluginState(dataDir);
+      const hookedProj = String(st.workspaceProjects?.[wsHash] || '').trim();
+      if (hookedProj && !this.#isSyntheticSidecarProject(hookedProj)) {
+        return hookedProj;
+      }
+    }
+
+    const fbCid = canProbeMetadata
+      ? this.#resolveFullConversationId(fallbackConvId || process.env.ANTIGRAVITY_CONVERSATION_ID || '')
+      : '';
+    if (fbCid) {
+      try {
+        const data = await getConversationMetadataCached(fbCid, { timeoutMs: 4000 });
+        const { projectId, workspacePaths } = extractConversationProjectInfo(data);
+        if (projectId && !this.#isSyntheticSidecarProject(projectId)) {
+          if (!wsReal || workspacePaths.length === 0 || workspacePaths.includes(wsReal)) {
+            return projectId;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!allowSidecarFallback) {
       return '';
     }
+    if (wsReal && logFallback) {
+      appendFlightEvent(dataDir || getDataDir(), {
+        level: 'warn',
+        source: 'sidecar',
+        event: 'project_id_fallback_sidecar',
+        message: '未找到目标工作区对应的 Antigravity 项目 ID，回退默认环境创建会话',
+        detail: { workspaceName: basename(wsReal) },
+      });
+    }
+    return String(process.env.ANTIGRAVITY_PROJECT_ID || '').trim();
   }
 
   async #handleSidecarBridge(req, res, url) {
@@ -849,12 +1103,33 @@ class ControlTowerServer {
       if (!message) {
         throw new HttpError(400, 'message is required');
       }
-      const cliModel = normalizeModelForAgentApi(check.model);
+      let parsedReg = null;
+      if (wsReal) {
+        try {
+          const regFound = findExistingRegistry(wsReal, { dataDir });
+          if (regFound) parsedReg = parseRegistry(readFileSync(regFound.absPath, 'utf8'));
+        } catch {
+          parsedReg = null;
+        }
+      }
+      const preferredConvIds = this.#collectRegistryCandidateConvIds(parsedReg, [
+        body.targetControllerId,
+      ]);
+      const cliModel = normalizeModelForAgentApi(check.model, resolved.effective);
       const args = ['new-conversation', '--model', cliModel];
       if (body.title) args.push('--title', String(body.title).trim());
       args.push(safePositionalMessage(message));
-      const resolvedProjId = await this.#resolveProjectId(body.projectId, body.sourceConversationId);
-      const result = await execAgentApiAsync(args, { projectId: resolvedProjId || undefined });
+      const resolvedProjId = await this.#resolveProjectId({
+        explicitProjectId: body.projectId,
+        wsReal,
+        preferredConvIds,
+        fallbackConvId: body.sourceConversationId,
+        dataDir,
+      });
+      const result = await execAgentApiAsync(args, {
+        projectId: resolvedProjId || undefined,
+        cwd: wsReal || undefined,
+      });
       const newConvId = extractConversationIdFromResult(result);
 
       // Pre-register legitimate handover successor so PreToolUse allows first registry takeover cleanly
@@ -868,7 +1143,13 @@ class ControlTowerServer {
           // ignore
         }
       }
-      return this.#sendJson(res, 200, { ok: true, cliModel, conversationId: newConvId, result });
+      return this.#sendJson(res, 200, {
+        ok: true,
+        cliModel,
+        projectId: resolvedProjId,
+        conversationId: newConvId,
+        result,
+      });
     }
     if (url.pathname === '/_sidecar/get-conversation-metadata') {
       const convId = String(body.conversationId || '').trim();
@@ -879,15 +1160,29 @@ class ControlTowerServer {
       return this.#sendJson(res, 200, result);
     }
     if (url.pathname === '/_sidecar/send-message') {
+      const dataDir = getDataDir();
       const convId = String(body.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim();
       const message = String(body.message || '').trim();
       if (!convId || !isValidConvIdOrPrefix(convId) || !message) {
         throw new HttpError(400, 'Valid conversationId and message are required');
       }
+      const wsReal = body.workspace
+        ? normalizeWorkspaceInput(body.workspace, { throwOnInvalid: false })
+        : '';
+      const resolvedProjId = await this.#resolveProjectId({
+        explicitProjectId: body.projectId,
+        wsReal,
+        preferredConvIds: [convId],
+        fallbackConvId: body.sourceConversationId,
+        dataDir,
+      });
       const args = ['send-message'];
       if (body.title) args.push('--title', String(body.title));
       args.push(convId, safePositionalMessage(message));
-      const result = await execAgentApiAsync(args, { projectId: body.projectId });
+      const result = await execAgentApiAsync(args, {
+        projectId: resolvedProjId || undefined,
+        cwd: wsReal || undefined,
+      });
       invalidateMetadataCache(convId);
       return this.#sendJson(res, 200, result);
     }
@@ -985,6 +1280,34 @@ class ControlTowerServer {
       return this.#sendJson(res, 200, { ok: true, summary, events });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/diagnostics/report') {
+      const wsRaw = url.searchParams.get('workspace') || '';
+      const unbound = url.searchParams.get('unbound') === '1';
+      const wsReal = wsRaw ? normalizeWorkspaceInput(wsRaw, { throwOnInvalid: false }) || '' : '';
+      const snap = this.#buildSnapshot(wsReal || '', { allowRecentFallback: !wsRaw && !unbound });
+      const report = buildDiagnosticReport({
+        dataDir,
+        pluginMeta: snap.plugin,
+        agentApiAvailable: Boolean(snap.capabilities?.agentapiAvailable),
+        workspaceSummary: {
+          bound: Boolean(snap.workspace),
+          registryExists: Boolean(snap.registryExists),
+          registryMode: snap.registryIsManaged ? 'plugin_data' : snap.registryRelPath || 'none',
+          contentBytes: Number(snap.contentBytes || 0),
+          leaseSlots: Array.isArray(snap.parsed?.leases) ? snap.parsed.leases.length : 0,
+          activeSessions: Array.isArray(snap.parsed?.activeSessions) ? snap.parsed.activeSessions.length : 0,
+          archivedTotal: Number(snap.parsed?.archivedTotal || 0),
+          unreadCounts: snap.inbox?.unreadCounts || { P0: 0, P1: 0, P2: 0, total: 0 },
+        },
+        effectiveSettings: {
+          ...(snap.settings?.effective || {}),
+          registryWriteGuard: snap.settings?.plugin?.registryWriteGuard || 'ask',
+          logVerbose: Boolean(snap.settings?.plugin?.logVerbose),
+        },
+      });
+      return this.#sendJson(res, 200, report);
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/session/inspect') {
       const q = (url.searchParams.get('id') || '').trim();
       const resInspect = resolveBrainTranscript(q, { env: process.env });
@@ -1021,10 +1344,19 @@ class ControlTowerServer {
       pluginRoot: PLUGIN_ROOT,
       buildSnapshot: (ws) => this.#buildSnapshot(ws),
       runSentinelSweep: (ws) => this.#runSentinelSweepForWorkspace(ws),
+      resolveProjectId: (opts) => this.#resolveProjectId(opts),
+      collectRegistryCandidateConvIds: (parsedReg, extra) =>
+        this.#collectRegistryCandidateConvIds(parsedReg, extra),
+      transcriptCache: this.#transcriptCache,
+      pruneCache: () => this.#pruneCache(),
+      logFlightSafe: (ev) => this.#logFlightSafe(ev),
+      agentApiAvailable: () => Boolean(resolveAgentApiSpec({ env: process.env }).available),
+      withWorkspaceMutex: (ws, fn) => this.#withWorkspaceMutex(ws, fn),
       sendJson: (r, s, o) => this.#sendJson(r, s, o),
       HttpError,
     };
 
+    if (await handleBoostRoute(routeCtx)) return;
     if (await handleRoadmapRoute(routeCtx)) return;
     if (await handleInboxAndSwarmRoute(routeCtx)) return;
 
@@ -1047,6 +1379,15 @@ class ControlTowerServer {
       const next =
         body.action === 'reset' ? resetPluginSettings(dataDir) : savePluginSettings(dataDir, body);
       this.#ensureSentinelTimer();
+      if (next.logVerbose) {
+        this.#logFlightSafe({
+          level: 'info',
+          source: 'sidecar',
+          event: 'settings_updated',
+          message: 'Updated plugin runtime settings',
+          detail: { scope: 'plugin', action: body.action || 'save' },
+        });
+      }
       const wsReal = body.workspace
         ? normalizeWorkspaceInput(body.workspace, { throwOnInvalid: false })
         : '';
@@ -1065,6 +1406,7 @@ class ControlTowerServer {
           'l1LightModel',
           'l2StandardModel',
           'l3DeepModel',
+          'boostModel',
           'l4IntegrationModel',
         ]) {
           if (body[key] !== undefined) {
@@ -1077,6 +1419,16 @@ class ControlTowerServer {
       }
       const next =
         body.action === 'reset' ? resetGlobalSettings(dataDir) : saveGlobalSettings(dataDir, body);
+      const plugCfg = loadPluginSettings(dataDir);
+      if (plugCfg.logVerbose) {
+        this.#logFlightSafe({
+          level: 'info',
+          source: 'sidecar',
+          event: 'settings_updated',
+          message: 'Updated global default settings',
+          detail: { scope: 'global', action: body.action || 'save' },
+        });
+      }
       const wsReal = body.workspace
         ? normalizeWorkspaceInput(body.workspace, { throwOnInvalid: false })
         : '';
@@ -1097,16 +1449,26 @@ class ControlTowerServer {
           pluginRoot: PLUGIN_ROOT,
           env: process.env,
         }).effective;
+        const candidateEff = {
+          ...curEff,
+          ...(typeof body.overrides.modelGuardPolicy === 'string' && body.overrides.modelGuardPolicy
+            ? { modelGuardPolicy: body.overrides.modelGuardPolicy }
+            : {}),
+          ...(Array.isArray(body.overrides.customAllowedModels)
+            ? { customAllowedModels: body.overrides.customAllowedModels }
+            : {}),
+        };
         for (const key of [
           'l0ControllerModel',
           'l1LightModel',
           'l2StandardModel',
           'l3DeepModel',
+          'boostModel',
           'l4IntegrationModel',
         ]) {
           const ovVal = body.overrides[key];
           if (ovVal !== undefined && ovVal !== null) {
-            const mCheck = validateDispatchModel(String(ovVal), curEff);
+            const mCheck = validateDispatchModel(String(ovVal), candidateEff);
             if (!mCheck.ok) {
               throw new HttpError(400, `${key}: ${mCheck.reason}`);
             }
@@ -1117,6 +1479,16 @@ class ControlTowerServer {
         body.action === 'reset'
           ? resetWorkspaceSettings(dataDir, wsReal)
           : saveWorkspaceSettings(dataDir, wsReal, body);
+      const plugCfg = loadPluginSettings(dataDir);
+      if (plugCfg.logVerbose) {
+        this.#logFlightSafe({
+          level: 'info',
+          source: 'sidecar',
+          event: 'settings_updated',
+          message: 'Updated workspace override settings',
+          detail: { scope: 'workspace', action: body.action || 'save' },
+        });
+      }
       return this.#sendJson(res, 200, {
         ok: true,
         workspaceSettings: next,
@@ -1189,6 +1561,7 @@ class ControlTowerServer {
 
     if (url.pathname === '/api/diagnostics/clear') {
       clearFlightLogs(dataDir);
+      this.#sseHub.notifyDiagnostics({ reason: 'diagnostics_cleared' });
       return this.#sendJson(res, 200, {
         ok: true,
         summary: summarizeFlightEvents(dataDir),
@@ -1201,8 +1574,10 @@ class ControlTowerServer {
         ? normalizeWorkspaceInput(body.workspace, { throwOnInvalid: false })
         : '';
       this.#transcriptCache = {};
+      this.#cacheWarmLoaded = true;
       this.#invalidateMultiWsCache();
       clearMetadataCache();
+      clearBoostDiscoveryCache();
       updatePluginState(dataDir, (state) => {
         state.transcriptCache = {};
       });
@@ -1232,6 +1607,11 @@ class ControlTowerServer {
         if (!ALLOWED_SLASH_PREFIXES.has(slashPrefix)) {
           throw new HttpError(400, `Unsupported slashPrefix: ${slashPrefix}`);
         }
+        const rawMode = String(body.dispatchMode ?? body.mode ?? '').trim().toLowerCase();
+        if (!ALLOWED_DISPATCH_MODES.has(rawMode)) {
+          throw new HttpError(400, `Unsupported dispatchMode: ${rawMode}`);
+        }
+        const dispatchMode = slashPrefix ? rawMode || 'plain' : 'plain';
         const rawPrompt = String(body.prompt || body.topic || '').trim();
         if (!rawPrompt) {
           throw new HttpError(400, 'prompt or topic is required');
@@ -1273,31 +1653,24 @@ class ControlTowerServer {
           );
         }
 
-        const cliModel = normalizeModelForAgentApi(check.model);
+        const cliModel = normalizeModelForAgentApi(check.model, resolved.effective);
         const rawCtrl = String(parsedReg?.controller?.currentControllerId || '').trim();
         const ctrlId = isValidConvIdOrPrefix(rawCtrl) ? rawCtrl : '';
-        const finalMessage = buildDispatchPayload({
-          prompt: rawPrompt,
-          slashPrefix,
-          controllerId: ctrlId,
-          exclusiveLeaseEnabled: resolved.effective.exclusiveLeaseEnabled,
-          lockStatus,
-          registryRelPath: regFound?.relPath || '.agents/SESSION-REGISTRY.md',
+        const title = String(body.title || body.topic || '').trim();
+        const preferredConvIds = this.#collectRegistryCandidateConvIds(parsedReg, [
+          ctrlId,
+          body.targetControllerId,
+        ]);
+        const resolvedProjId = await this.#resolveProjectId({
+          explicitProjectId: body.projectId,
+          wsReal,
+          preferredConvIds,
+          fallbackConvId: body.sourceConversationId,
+          dataDir,
         });
 
-        const title = String(body.title || body.topic || '').trim();
-        const args = ['new-conversation', '--model', cliModel];
-        if (title) args.push('--title', title);
-        args.push(safePositionalMessage(finalMessage));
-        const resolvedProjId = await this.#resolveProjectId(
-          body.projectId,
-          ctrlId || body.sourceConversationId
-        );
-        const apiResult = await execAgentApiAsync(args, { projectId: resolvedProjId || undefined });
-        const newConvId = extractConversationIdFromResult(apiResult);
-
-        let enrolled = false;
-        if (newConvId && regFound) {
+        const enrollNewConversation = (newConvId, modelToolLabel) => {
+          if (!newConvId || !regFound || body.enroll === false) return false;
           let nextMd = readFileSync(regFound.absPath, 'utf8');
           const topicLabel = String(body.topic || title || rawPrompt.slice(0, 48)).trim();
           let effectiveLockLabel = lockStatus;
@@ -1320,40 +1693,248 @@ class ControlTowerServer {
           nextMd = upsertActiveSessionRow(nextMd, {
             conversationId: newConvId,
             topic: topicLabel,
-            modelTool: slashPrefix ? `${check.model} + ${slashPrefix}` : check.model,
+            modelTool: modelToolLabel,
             lockStatus: effectiveLockLabel,
             status: 'ACTIVE',
             paths: String(body.paths || '-').trim() || '-',
           });
           atomicWriteText(regFound.absPath, nextMd.endsWith('\n') ? nextMd : `${nextMd}\n`);
-          enrolled = true;
-        }
+          return true;
+        };
 
-        if (newConvId && wsReal && body.workstreamId) {
+        const linkRoadmapNode = (linkedConvId) => {
+          if (!wsReal || !body.workstreamId) return;
           try {
             updateRoadmapNodeStatus(
               wsReal,
-              { id: body.workstreamId, status: 'active', linkedConvId: newConvId },
+              {
+                id: body.workstreamId,
+                status: 'active',
+                ...(linkedConvId ? { linkedConvId } : {}),
+              },
               { dataDir, workspaceSettings: resolved.workspace, onlyIfNotDone: true }
             );
           } catch {
             // ignore roadmap link mismatch
           }
+        };
+
+        if (slashPrefix && dispatchMode === 'controller_boost') {
+          if (!ctrlId) {
+            throw new HttpError(
+              400,
+              '当前台账未登记合法的现役总控 conversationId，请先登记总控或切换为独立窗口空白预建 (draft_window)'
+            );
+          }
+          const cleanBody =
+            stripLeadingSlashCommands(rawPrompt, slashPrefix) ||
+            stripLeadingSlashCommands(title, slashPrefix);
+          if (!cleanBody) {
+            throw new HttpError(400, '剥离斜杠前缀后任务正文为空，请补充具体任务目标');
+          }
+          const ctrlTel = inspectById(ctrlId, {
+            env: process.env,
+            cacheMap: this.#transcriptCache,
+          });
+          const controllerBoostActivated = Boolean(ctrlTel?.boostActivated);
+          const dispatchMsg = safePositionalMessage(
+            buildControllerBoostDispatchMessage({
+              topic: String(body.topic || title || '').trim(),
+              prompt: cleanBody,
+              slashPrefix,
+              model: check.model,
+              nodeId: String(body.workstreamId || '').trim(),
+              isolation: String(body.isolation || 'share').trim() || 'share',
+              lockStatus,
+              exclusiveLeaseEnabled: resolved.effective.exclusiveLeaseEnabled !== false,
+              controllerBoostActivated,
+              registryRelPath: regFound?.relPath || '.agents/SESSION-REGISTRY.md',
+            })
+          );
+          const sendTitle = `[${slashPrefix.slice(1)} 总控派单] ${String(body.topic || title || '').slice(0, 36)}`.trim();
+          const apiResult = await execAgentApiAsync(
+            ['send-message', '--title', sendTitle, ctrlId, dispatchMsg],
+            {
+              projectId: resolvedProjId || undefined,
+              cwd: wsReal || undefined,
+            }
+          );
+          invalidateMetadataCache(ctrlId);
+          linkRoadmapNode('');
+          this.#logFlightSafe({
+            level: 'info',
+            source: 'sidecar',
+            event: 'boost_controller_dispatched',
+            conv: ctrlId,
+            message: `Dispatched [CT_BOOST_DISPATCH] (${slashPrefix}) to active controller`,
+            detail: {
+              cliModel,
+              slashPrefix,
+              controllerBoostActivated,
+              workstreamId: body.workstreamId || '',
+            },
+          });
+          const chipActive = slashPrefix === '/boost' ? controllerBoostActivated : false;
+          const slashNotice =
+            slashPrefix === '/boost'
+              ? controllerBoostActivated
+                ? '已投递 [CT_BOOST_DISPATCH] 给已激活 Boost 的现役总控，无人值守直接执行。'
+                : '已投递 [CT_BOOST_DISPATCH] 给现役总控（暂未检测到总控 /boost 芯片激活，将按后台双轮复核协议执行并显式传入 Model="inherit"）。'
+              : `已投递 [CT_BOOST_DISPATCH]（${slashPrefix}）给现役总控直接编排执行（公开 API 不支持纯文本自动点亮 ${slashPrefix} 芯片）。`;
+          return this.#sendJson(res, 200, {
+            ok: true,
+            dispatchMode: 'controller_boost',
+            slashPrefix,
+            controllerId: ctrlId,
+            conversationId: ctrlId,
+            deliveredToController: true,
+            controllerBoostActivated,
+            slashChipActivated: chipActive,
+            slashNotice,
+            cliModel,
+            projectId: resolvedProjId,
+            enrolled: false,
+            result: apiResult,
+            snapshot: this.#buildSnapshot(wsReal || ''),
+          });
         }
+
+        if (slashPrefix && dispatchMode === 'draft_window') {
+          const chipName = slashPrefix.replace(/^\//, '');
+          const cleanBody =
+            stripLeadingSlashCommands(rawPrompt, slashPrefix) ||
+            stripLeadingSlashCommands(title, slashPrefix);
+          if (!cleanBody) {
+            throw new HttpError(400, '剥离斜杠前缀后任务正文为空，请补充具体任务目标');
+          }
+          const clipboardPrompt = buildDispatchPayload({
+            prompt: cleanBody,
+            slashPrefix,
+            includeSlashPrefix: false,
+            controllerId: ctrlId,
+            exclusiveLeaseEnabled: resolved.effective.exclusiveLeaseEnabled,
+            lockStatus,
+            registryRelPath: regFound?.relPath || '.agents/SESSION-REGISTRY.md',
+          });
+          const draftTitle = buildDraftConversationTitle(title, slashPrefix, { fallback: cleanBody });
+          const lsDraft = await createConversationViaLs({
+            projectId: resolvedProjId || undefined,
+            title: draftTitle,
+            model: cliModel,
+            tags: ['control-tower', 'draft', chipName],
+            env: process.env,
+          });
+          if (!lsDraft.ok) {
+            this.#logFlightSafe({
+              level: 'info',
+              source: 'sidecar',
+              event: 'draft_window_fallback',
+              message: `CreateConversation unavailable for ${slashPrefix}; degraded to copy-only prompt`,
+              detail: { slashPrefix, errorCode: lsDraft.errorCode || '', workstreamId: body.workstreamId || '' },
+            });
+            return this.#sendJson(res, 200, {
+              ok: true,
+              dispatchMode: 'draft_window',
+              draftCreated: false,
+              fallbackCopyOnly: true,
+              slashPrefix,
+              slashChipActivated: false,
+              conversationId: '',
+              clipboardPrompt,
+              lsError: lsDraft.errorMessage || 'Language Server 暂不可用',
+              slashNotice: `Language Server 暂不可用，已复制纯净任务正文：请手动新建空白窗口，在输入框输入 / 点选 ${chipName} 芯片后粘贴发送（公开 API 不支持纯文本自动点亮 / 芯片）。`,
+              cliModel,
+              projectId: resolvedProjId,
+              enrolled: false,
+              snapshot: this.#buildSnapshot(wsReal || ''),
+            });
+          }
+
+          clearBoostDiscoveryCache();
+          const newConvId = lsDraft.conversationId;
+          const enrolled = enrollNewConversation(newConvId, `${check.model} + ${slashPrefix} (待手选芯片)`);
+          linkRoadmapNode(newConvId);
+          this.#logFlightSafe({
+            level: 'info',
+            source: 'sidecar',
+            event: 'draft_window_created',
+            conv: newConvId,
+            message: `Created empty ${slashPrefix} draft window via ConversationService`,
+            detail: { cliModel, slashPrefix, enrolled, workstreamId: body.workstreamId || '' },
+          });
+          return this.#sendJson(res, 200, {
+            ok: true,
+            dispatchMode: 'draft_window',
+            draftCreated: true,
+            fallbackCopyOnly: false,
+            slashPrefix,
+            slashChipActivated: false,
+            conversationId: newConvId,
+            clipboardPrompt,
+            slashNotice: `已打开空白窗口并复制任务正文：请在输入框输入 / 点选 ${chipName} 芯片后粘贴发送（公开 API 不支持纯文本自动点亮 / 芯片）。`,
+            cliModel,
+            projectId: resolvedProjId,
+            enrolled,
+            result: lsDraft.conversation,
+            snapshot: this.#buildSnapshot(wsReal || ''),
+          });
+        }
+
+        const finalMessage = buildDispatchPayload({
+          prompt: rawPrompt,
+          slashPrefix,
+          controllerId: ctrlId,
+          exclusiveLeaseEnabled: resolved.effective.exclusiveLeaseEnabled,
+          lockStatus,
+          registryRelPath: regFound?.relPath || '.agents/SESSION-REGISTRY.md',
+        });
+
+        const args = ['new-conversation', '--model', cliModel];
+        if (title) args.push('--title', title);
+        args.push(safePositionalMessage(finalMessage));
+        const apiResult = await execAgentApiAsync(args, {
+          projectId: resolvedProjId || undefined,
+          cwd: wsReal || undefined,
+        });
+        const newConvId = extractConversationIdFromResult(apiResult);
+        if (newConvId && slashPrefix === '/boost') clearBoostDiscoveryCache();
+        const enrolled = enrollNewConversation(
+          newConvId,
+          slashPrefix ? `${check.model} + ${slashPrefix}` : check.model
+        );
+        if (newConvId) linkRoadmapNode(newConvId);
 
         this.#logFlightSafe({
           level: 'info',
           source: 'sidecar',
           event: 'dispatch_created',
           conv: newConvId,
-          message: `Dispatched worker via ${cliModel}`,
-          detail: { cliModel, enrolled, hasSlash: Boolean(slashPrefix), workstreamId: body.workstreamId || '' },
+          message: slashPrefix
+            ? `Dispatched plain worker (${slashPrefix} chip not activated) via ${cliModel}`
+            : `Dispatched worker via ${cliModel}`,
+          detail: {
+            cliModel,
+            enrolled,
+            dispatchMode: 'plain',
+            hasSlash: Boolean(slashPrefix),
+            ...(slashPrefix ? { slashChipActivated: false } : {}),
+            workstreamId: body.workstreamId || '',
+          },
         });
 
         return this.#sendJson(res, 200, {
           ok: true,
+          dispatchMode: 'plain',
+          slashPrefix,
+          ...(slashPrefix
+            ? {
+                slashChipActivated: false,
+                slashNotice: buildSlashPlainNotice(slashPrefix),
+              }
+            : {}),
           conversationId: newConvId,
           cliModel,
+          projectId: resolvedProjId,
           enrolled,
           result: apiResult,
           snapshot: this.#buildSnapshot(wsReal || ''),
@@ -1389,12 +1970,26 @@ class ControlTowerServer {
           resolved.docs['templates.md']?.content || ''
         );
         atomicWriteText(target, `${registrySkeleton.trimEnd()}\n`);
+        const wsPatch = {};
         if (isManaged) {
-          saveWorkspaceSettings(dataDir, wsReal, { registryMode: 'plugin_data' });
+          wsPatch.registryMode = 'plugin_data';
         } else if (!isStandard) {
-          saveWorkspaceSettings(dataDir, wsReal, {
-            registryMode: 'workspace_custom',
-            customRegistryRelPath: relPath,
+          wsPatch.registryMode = 'workspace_custom';
+          wsPatch.customRegistryRelPath = relPath;
+        }
+        if (typeof body.exclusiveLeaseEnabled === 'boolean') {
+          wsPatch.exclusiveLeaseEnabled = body.exclusiveLeaseEnabled;
+        }
+        if (Object.keys(wsPatch).length > 0) {
+          saveWorkspaceSettings(dataDir, wsReal, wsPatch);
+        }
+        if (resolved.plugin?.logVerbose) {
+          this.#logFlightSafe({
+            level: 'info',
+            source: 'sidecar',
+            event: 'registry_initialized',
+            message: `Initialized registry at ${relPath}`,
+            detail: { relPath, exclusiveLeaseEnabled: body.exclusiveLeaseEnabled },
           });
         }
         this.#activeWorkspace = wsReal;
@@ -1409,13 +2004,16 @@ class ControlTowerServer {
     }
 
     if (url.pathname === '/api/lease/update') {
-      const { wsReal, target, content } = this.#loadRegistryForMutation(body);
+      const { wsReal, target, content, resolved } = this.#loadRegistryForMutation(body);
+      const hasSlotIndex =
+        body.slotIndex !== undefined && body.slotIndex !== null && body.slotIndex !== '';
       const patch =
         body.action === 'release'
           ? {
               lockStatus: 'IDLE（空闲待分配）',
               holder: '-',
               since: '-',
+              ...(hasSlotIndex ? { slotIndex: Number(body.slotIndex) } : { releaseAll: true }),
               ...(body.resource !== undefined ? { resource: body.resource } : {}),
               ...(body.scope !== undefined ? { scope: body.scope } : {}),
               ...(body.releaseCriteria !== undefined
@@ -1423,6 +2021,7 @@ class ControlTowerServer {
                 : {}),
             }
           : {
+              ...(hasSlotIndex ? { slotIndex: Number(body.slotIndex) } : {}),
               lockStatus: body.lockStatus,
               holder: body.holder,
               resource: body.resource,
@@ -1432,6 +2031,15 @@ class ControlTowerServer {
             };
       const next = updateLeaseSection(content, patch);
       atomicWriteText(target.absPath, next.endsWith('\n') ? next : `${next}\n`);
+      if (resolved.plugin?.logVerbose) {
+        this.#logFlightSafe({
+          level: 'info',
+          source: 'sidecar',
+          event: 'lease_updated',
+          message: body.action === 'release' ? 'Released exclusive lease' : 'Updated exclusive lease',
+          detail: { action: body.action || 'save', slotIndex: hasSlotIndex ? Number(body.slotIndex) : null },
+        });
+      }
       return this.#sendJson(res, 200, { ok: true, snapshot: this.#buildSnapshot(wsReal) });
     }
 
@@ -1452,6 +2060,16 @@ class ControlTowerServer {
         summary: body.summary,
       });
       atomicWriteText(target.absPath, next.endsWith('\n') ? next : `${next}\n`);
+      if (resolved.plugin?.logVerbose) {
+        this.#logFlightSafe({
+          level: 'info',
+          source: 'sidecar',
+          event: 'controller_updated',
+          conv: String(body.controllerId || ''),
+          message: 'Updated active controller registry record',
+          detail: { status: body.status || 'ONLINE', appendHistory: Boolean(body.appendHistory) },
+        });
+      }
       return this.#sendJson(res, 200, { ok: true, snapshot: this.#buildSnapshot(wsReal) });
     }
 
@@ -1740,7 +2358,12 @@ class ControlTowerServer {
               this.#sseHub.notify({ workspace: this.#activeWorkspace, reason: url.pathname });
             }
             const elapsed = Date.now() - t0;
-            if (!isEventStream && elapsed >= slowThreshold && url.pathname !== '/api/diagnostics') {
+            if (
+              !isEventStream &&
+              elapsed >= slowThreshold &&
+              url.pathname !== '/api/diagnostics' &&
+              url.pathname !== '/api/diagnostics/report'
+            ) {
               this.#logFlightSafe(
                 {
                   level: 'warn',

@@ -8,6 +8,7 @@ import {
   findExistingRegistry,
   findRegistryInWorkspaces,
   getProtectedRegistryPaths,
+  isSidecarProjectInConfig,
   loadKnownWorkspaces,
   normalizeWorkspaceInput,
   recordKnownWorkspace,
@@ -41,7 +42,9 @@ import { resolveEffectiveSettings } from '../lib/settings.mjs';
 import {
   extractFirstUserPromptRaw,
   extractPromptSessionIds,
+  extractTailInlineReport,
   hasOutboundAgentApiReport,
+  inspectBoostPipeline,
   inspectById,
   inspectHiddenSurfaces,
   inspectNativeSwarm,
@@ -61,7 +64,9 @@ const LEARN_MILESTONE_THROTTLE_MS = 15 * 60 * 1000;
 function detectUserCorrectionSignal(rawText) {
   if (!rawText || typeof rawText !== 'string') return false;
   const trimmed = rawText.trim();
-  if (!trimmed || trimmed.startsWith('/learn')) return false;
+  if (!trimmed || trimmed.startsWith('/learn') || trimmed.startsWith('[CT_LEARN_REQUEST]')) {
+    return false;
+  }
   const clean = trimmed
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]+`/g, ' ')
@@ -78,7 +83,7 @@ function hasNonEmptyLearnCandidate(rawText) {
   const m = rawText.match(/【?可沉淀经验候选】?\s*[：:]\s*([^\r\n]+)/);
   if (!m) return false;
   const val = m[1].trim().replace(/^[`"'*_\s]+|[`"'*_\s。.;；]+$/g, '');
-  if (!val) return false;
+  if (!val || /^<[^>\r\n]+>$/.test(val)) return false;
   return !/^(?:无|暂无|无新经验|无新可复用经验|无新增|略|none|null|n\/a|-+|—+)$/i.test(val);
 }
 
@@ -192,13 +197,14 @@ function canInvokeAgentApiInHook(env = process.env) {
   );
 }
 
-function sendAgentApiMessage(recipientId, title, message, hintPath = '') {
+function sendAgentApiMessage(recipientId, title, message, hintPath = '', cwd = '') {
   const { file, prefixArgs } = resolveAgentApiSpec({ env: process.env, hintPath });
   const baseArgs = ['send-message', '--title', title, recipientId, message];
   const args = [...prefixArgs, ...baseArgs];
   execFileSync(file, args, {
     encoding: 'utf8',
     timeout: 3000,
+    cwd: cwd && existsSync(cwd) ? cwd : undefined,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -248,7 +254,7 @@ function toolArgsAssignControllerToSelf(args, convId) {
 
   // Verify the written text actually updates Section 2 active controller to convId
   for (const line of joined.split(/\r?\n/)) {
-    if (line.includes('当前现役总控会话')) {
+    if (line.includes('当前现役总控会话') || line.includes('当前总控会话')) {
       const lLower = line.toLowerCase();
       if (lLower.includes(full) || (short.length >= 8 && lLower.includes(short))) {
         return true;
@@ -295,7 +301,15 @@ function isLegitimateHandoverTakeover({
     return { allowed: false, reason: 'hidden_surface_worker' };
   }
 
-  // 2) Must actually be assigning Section 2 active controller to its own conversationId
+  // 2) Pre-registered successor from Sidecar one-click handover: allow multi-step registry takeover
+  const wsHash = sha256(regFound.workspace).slice(0, 16);
+  const state = loadPluginState(dataDir);
+  const pending = state.pendingSuccessors?.[wsHash];
+  if (pending?.convId && sameControllerId(pending.convId, convId)) {
+    return { allowed: true, reason: 'pre_registered_successor', wsHash };
+  }
+
+  // 3) Manual handover card: must assign Section 2 active controller to its own conversationId + match handover card
   const args =
     writePayload !== undefined
       ? writePayload
@@ -306,15 +320,6 @@ function isLegitimateHandoverTakeover({
     return { allowed: false, reason: 'missing_self_controller_assignment' };
   }
 
-  // 3a) Pre-registered successor from Sidecar one-click handover
-  const wsHash = sha256(regFound.workspace).slice(0, 16);
-  const state = loadPluginState(dataDir);
-  const pending = state.pendingSuccessors?.[wsHash];
-  if (pending?.convId && sameControllerId(pending.convId, convId)) {
-    return { allowed: true, reason: 'pre_registered_successor', wsHash };
-  }
-
-  // 3b) Manual handover card: stripped user prompt contains handover intent + outgoing controller ID
   const selfTp = resolveSelfTranscript(payload, convId, hintPath);
   if (oldCtrlId) {
     const candidatePrompts = [];
@@ -369,10 +374,22 @@ function runThrottledHookSentinel(
   let cacheTouched = false;
   const prevRefs = cacheMap ? new Map(Object.entries(cacheMap)) : null;
   try {
-    const enrichedActive = activeSessions.map((s) => ({
-      ...s,
-      telemetry: s.conversationId ? inspectById(s.conversationId, { hintPath, cacheMap }) : null,
-    }));
+    const enrichedActive = activeSessions.map((s) => {
+      const tel = s.conversationId ? inspectById(s.conversationId, { hintPath, cacheMap }) : null;
+      if (tel && tel.exists && s.conversationId && tel.boostActivated) {
+        const pipe = inspectBoostPipeline(s.conversationId, { hintPath, cacheMap });
+        if (pipe) {
+          tel.boostPipeline = pipe;
+          const rawMs = tel.lastUpdatedAt ? Date.parse(tel.lastUpdatedAt) : 0;
+          const pipeMs = pipe.effectiveLastUpdatedAt ? Date.parse(pipe.effectiveLastUpdatedAt) : 0;
+          tel.effectiveLastUpdatedAt =
+            (Number.isFinite(pipeMs) ? pipeMs : 0) > (Number.isFinite(rawMs) ? rawMs : 0)
+              ? pipe.effectiveLastUpdatedAt
+              : tel.lastUpdatedAt || pipe.effectiveLastUpdatedAt || '';
+        }
+      }
+      return { ...s, telemetry: tel };
+    });
     const nativeSwarm = ctrlId ? inspectNativeSwarm(ctrlId, { hintPath, cacheMap }) : null;
     const hidden = ctrlId ? inspectHiddenSurfaces(ctrlId, { hintPath, cacheMap }) : { subagents: [] };
     if (cacheMap && prevRefs) {
@@ -692,12 +709,32 @@ function evaluatePreToolUse({
     },
   });
   const reason =
-    `[control-tower 台账写保护] SESSION-REGISTRY.md 已由现役总控会话接管，` +
-    `当前会话非现役总控。如需入账或换届，请由现役总控更新或在 Control Tower 看板操作。`;
+    takeover.reason === 'missing_self_controller_assignment'
+      ? `[control-tower 台账写保护] 当前会话 (${convId}) 尚未登记为第 2 节现役总控。若你正在执行换届接班，请在第一次修改中同步将「- **当前现役总控会话**」更新为 \`${convId}\`；若你是子任务会话，请勿直接修改台账，改由总控或右侧 Control Tower 看板更新。`
+      : `[control-tower 台账写保护] SESSION-REGISTRY.md 由当前总控会话统一维护，本会话 (${convId}) 非现役总控。请由总控会话更新或在右侧 Control Tower 看板操作。`;
   return { decision, reason };
 }
 
-function handleSessionStart(regFound, parsedReg, resolved, dataDir, convId) {
+function handleSessionStart(regFound, parsedReg, resolved, dataDir, hintPath, convId) {
+  const rawHookProjId = !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+    ? String(process.env.ANTIGRAVITY_PROJECT_ID || '').trim()
+    : '';
+  const hookEnvProjId =
+    rawHookProjId && !isSidecarProjectInConfig(rawHookProjId, { env: process.env })
+      ? rawHookProjId
+      : '';
+  if (hookEnvProjId && regFound?.workspace && existsSync(dataDir)) {
+    try {
+      const wsHash = sha256(regFound.workspace).slice(0, 16);
+      updatePluginState(dataDir, (st) => {
+        if (st.workspaceProjects?.[wsHash] !== hookEnvProjId) {
+          st.workspaceProjects[wsHash] = hookEnvProjId;
+        }
+      });
+    } catch {
+      // ignore project id cache write error
+    }
+  }
   const isCtrl = isActiveController(convId, parsedReg);
   if (isCtrl) {
     const leaseStatus = ((parsedReg.lease || {}).lockStatus || '未知').trim();
@@ -783,8 +820,11 @@ function handleSessionStart(regFound, parsedReg, resolved, dataDir, convId) {
     resolved.effective.exclusiveLeaseEnabled === false
       ? '无独占资源模式'
       : workerRow.lockStatus || '纯离线无锁';
+  const agentApiReady = Boolean(resolveAgentApiSpec({ env: process.env, hintPath }).available);
   const reportHint = hasValidController(parsedReg)
-    ? `遇到需拍板分叉或完成收口时，请通过 agentapi send-message "${ctrlId}" "[CT_REPORT:DECISION] ..." 或 "[CT_REPORT:DONE] [<任务或分支ID>] <交付摘要> | 【可沉淀经验候选】：<1~3行或无>" 向总控汇报。`
+    ? agentApiReady
+      ? `遇到需拍板分叉或完成收口时，请通过 agentapi send-message "${ctrlId}" "[CT_REPORT:DECISION] ..." 或 "[CT_REPORT:DONE] [<任务或分支ID>] <交付摘要> | 【可沉淀经验候选】：<1~3行或无>" 向总控汇报。`
+      : `遇到需拍板分叉时请直接在回复首行输出 "[CT_REPORT:DECISION] [<任务或分支ID>] <分叉说明>" 并暂停等待；完成收口时在最终回复首行输出 "[CT_REPORT:DONE] [<任务或分支ID>] <交付摘要> | 【可沉淀经验候选】：<1~3行或无>"，插件将自动捕获入箱。`
     : '完成收口后请输出清晰交付清单与验证输出供总控入账。';
   const workerMsg =
     `[control-tower 专职会话约束] 任务: ${workerRow.topic || '-'} | 资源边界: ${lockDesc} | ` +
@@ -830,22 +870,58 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
     trimmedDirective.startsWith('[CT_AUTO_RECEIPT]') ||
     trimmedDirective.startsWith('[CT_REPORT:') ||
     trimmedDirective.startsWith('[CT_ROADMAP_DISPATCH]') ||
+    trimmedDirective.startsWith('[CT_BOOST_DISPATCH]') ||
+    trimmedDirective.startsWith('[CT_LEARN_REQUEST]') ||
     trimmedDirective.startsWith('[CT_SWARM_CLEANUP]') ||
     trimmedDirective.startsWith('[CT_INBOX_DELIVER]');
 
+  const maybeInjectRoadmapDoneLink = (reportText) => {
+    if (!reportText || !reportText.includes('[CT_REPORT:DONE]')) return;
+    try {
+      const rm = loadWorkspaceRoadmap(regFound.workspace, {
+        dataDir,
+        workspaceSettings: resolved.workspace,
+        includeHandoffs: false,
+      });
+      if (rm.exists && rm.graph) {
+        const activeNodes = rm.graph.nodes.filter((n) => n.effectiveStatus === 'active');
+        const matchedNodes = activeNodes.filter(
+          (n) =>
+            (n.linkedConvId &&
+              reportText.toLowerCase().includes(n.linkedConvId.slice(0, 8).toLowerCase())) ||
+            matchesRoadmapNodeId(reportText, n.id)
+        );
+        if (matchedNodes.length > 0) {
+          injectSteps.push({
+            systemMessage: {
+              systemMessage: `[control-tower 路线图联动] 本次完成汇报关联活跃分支 ${matchedNodes
+                .map((n) => `${n.id}(${n.title})`)
+                .join('、')}，核验通过后可在看板或 roadmap.json 标记 done 以解锁下游并行分支。`,
+            },
+          });
+        }
+      }
+    } catch {
+      // ignore roadmap check error
+    }
+  };
+
   // Capture any queued/deferred Stop receipt BEFORE recording focus
   const priorInbox = existsSync(dataDir) ? loadWorkspaceInbox(dataDir, regFound.workspace) : null;
+  let deferredReceiptText = '';
   if (
     !isAutomatedInbound &&
     priorInbox?.deferredReceipt &&
     (!priorInbox.deferredReceipt.controllerId ||
       sameControllerId(priorInbox.deferredReceipt.controllerId, convId))
   ) {
+    deferredReceiptText = String(priorInbox.deferredReceipt.message || '');
     injectSteps.push({
       systemMessage: {
-        systemMessage: `[control-tower 待收阶段回执] ${priorInbox.deferredReceipt.message}`,
+        systemMessage: `[control-tower 待收阶段回执] ${deferredReceiptText}`,
       },
     });
+    maybeInjectRoadmapDoneLink(deferredReceiptText);
     hasDeferredReceiptInjected = true;
     for (const cid of priorInbox.deferredReceipt.completedIds || []) {
       if (cid) deferredCompletedIds.push(cid);
@@ -889,7 +965,24 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
         systemMessage: {
           systemMessage:
             `[control-tower 看板路线图派单] 用户已在看板显式点击隐藏面派单授权（免除重复 ask_question），` +
-            `请核对文件所有权无未解冲突后直接按契约通过原生 swarm 或 invoke_subagent 拉起执行。`,
+            `请核对文件所有权无未解冲突后直接按契约通过原生 swarm 或 invoke_subagent 拉起执行（调用 invoke_subagent 务必显式传 Model="inherit" 避免回落 flash）。`,
+        },
+      });
+    } else if (trimmedDirective.startsWith('[CT_BOOST_DISPATCH]')) {
+      injectSteps.push({
+        systemMessage: {
+          systemMessage:
+            `[control-tower Boost 后台攻坚派单] 用户已在看板授权总控内无人值守执行（免除重复 ask_question）。` +
+            `请直接通过 invoke_subagent（务必显式传 Model="inherit"，防止默认回落被禁用的 flash）、原生 swarm（显式传 model）或 run_workflow 落地；` +
+            `常规内置工具与已启用 MCP 工具均 100% 可用，插件技能可显式指示 read_file 对应 SKILL.md 路径激活。`,
+        },
+      });
+    } else if (trimmedDirective.startsWith('[CT_LEARN_REQUEST]')) {
+      injectSteps.push({
+        systemMessage: {
+          systemMessage:
+            `[control-tower 结构化经验复盘指引] 本请求为自包含经验复盘指令（无需 UI /learn 芯片）：` +
+            `请回顾近期纠偏、排障根因与子任务经验候选，确有可复用价值时产出精简 learning_proposal.md（request_feedback=true）供用户审批，严禁直接修改 AGENTS.md / .agents/rules/ / .agents/skills/；无新经验请直接说明无需变更。`,
         },
       });
     } else if (trimmedDirective.startsWith('[CT_SWARM_CLEANUP]')) {
@@ -934,39 +1027,22 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
           priority: 'P2',
           kind: 'worker_done',
           source: 'worker',
-          convId: inboundSenderId || convId,
-          title: '收到专职会话完成汇报',
+          convId: inboundSenderId || '',
+          title: '收到子任务完成汇报',
           summary: cleanSummary,
         });
       } catch {
         // ignore inbox error
       }
-      try {
-        const rm = loadWorkspaceRoadmap(regFound.workspace, {
-          dataDir,
-          workspaceSettings: resolved.workspace,
-          includeHandoffs: false,
-        });
-        if (rm.exists && rm.graph) {
-          const activeNodes = rm.graph.nodes.filter((n) => n.effectiveStatus === 'active');
-          const matchedNodes = activeNodes.filter(
-            (n) =>
-              (n.linkedConvId && lastInput.toLowerCase().includes(n.linkedConvId.slice(0, 8).toLowerCase())) ||
-              matchesRoadmapNodeId(strippedInput || lastInput, n.id)
-          );
-          if (matchedNodes.length > 0) {
-            injectSteps.push({
-              systemMessage: {
-                systemMessage: `[control-tower 路线图联动] 本次完成汇报关联活跃分支 ${matchedNodes
-                  .map((n) => `${n.id}(${n.title})`)
-                  .join('、')}，核验通过后可在看板或 roadmap.json 标记 done 以解锁下游并行分支。`,
-              },
-            });
-          }
-        }
-      } catch {
-        // ignore roadmap check error
-      }
+      maybeInjectRoadmapDoneLink(strippedInput || lastInput);
+    } else if (trimmedDirective.startsWith('[CT_REPORT:BOOST_SYNC]')) {
+      injectSteps.push({
+        systemMessage: {
+          systemMessage:
+            `[control-tower Boost 成果回流指引] 看板已将外部 /boost 深度攻坚会话的结论汇回本总控，请先核实结论与原会话证据链，` +
+            `再决定是否吸纳进主线计划、更新路线图节点或登记至 ${regFound.absPath}。`,
+        },
+      });
     } else {
       // Throttled zero-token sentinel sweep + single-source inbox cleanup
       runThrottledHookSentinel(
@@ -1073,10 +1149,11 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
     const comps = selfInfo.compactions || 0;
     const threshold = Math.max(1, Number(resolved.effective.controllerCompactionThreshold || 5));
     const lastWarned = Number(prevCtrlEntry.lastWarnedCompactions || 0);
-    const milestoneTier = Math.floor(comps / threshold) * threshold;
-    const prevTier = Math.floor(lastWarned / threshold) * threshold;
-    if (!prevCtrlEntry.handoverIgnored && comps >= threshold && milestoneTier > prevTier) {
-      const tierMultiple = Math.floor(comps / threshold);
+    const tierMultiple = Math.floor(comps / threshold);
+    const prevMultiple = Math.floor(lastWarned / threshold);
+    const shouldWarnTier =
+      tierMultiple === 1 || tierMultiple === 2 || (tierMultiple >= 4 && tierMultiple % 2 === 0);
+    if (!prevCtrlEntry.handoverIgnored && comps >= threshold && tierMultiple > prevMultiple && shouldWarnTier) {
       const tierBadge =
         tierMultiple >= 2 ? `（已达 ${tierMultiple} 倍换届阈值）` : `（>= ${threshold} 次阈值，非强制）`;
       const handoverLearnSuffix =
@@ -1119,14 +1196,16 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
   }
 
   // 3) Smart Dual-Trigger Auto-/learn Checkpoints (zero-force proposal workflow)
-  if (autoLearnMode !== 'off') {
-    const isMilestoneReport =
-      hasDeferredReceiptInjected ||
-      lastInput.includes('[CT_REPORT:DONE]') ||
-      lastInput.includes('[CT_AUTO_RECEIPT]');
+  if (autoLearnMode !== 'off' && !trimmedDirective.startsWith('[CT_LEARN_REQUEST]')) {
+    const isDirectMilestone =
+      trimmedDirective.startsWith('[CT_REPORT:DONE]') ||
+      trimmedDirective.startsWith('[CT_AUTO_RECEIPT]');
+    const isMilestoneReport = hasDeferredReceiptInjected || isDirectMilestone;
     if (isMilestoneReport) {
       const nowMs = Date.now();
-      const hasCandidate = hasNonEmptyLearnCandidate(lastInput);
+      const hasCandidate =
+        (isDirectMilestone && hasNonEmptyLearnCandidate(trimmedDirective)) ||
+        hasNonEmptyLearnCandidate(deferredReceiptText);
       const lastCheckpointAt = Number(prevCtrlEntry.lastLearnCheckpointAt || 0);
       if (hasCandidate || nowMs - lastCheckpointAt >= LEARN_MILESTONE_THROTTLE_MS) {
         injectSteps.push({
@@ -1181,10 +1260,30 @@ function handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hi
     }
   }
 
+  const rawHookProjId = !process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+    ? String(process.env.ANTIGRAVITY_PROJECT_ID || '').trim()
+    : '';
+  const hookEnvProjId =
+    rawHookProjId && !isSidecarProjectInConfig(rawHookProjId, { env: process.env })
+      ? rawHookProjId
+      : '';
+  const wsHashForProj = regFound?.workspace ? sha256(regFound.workspace).slice(0, 16) : '';
+  const wsProjDirty = Boolean(
+    hookEnvProjId && wsHashForProj && state.workspaceProjects?.[wsHashForProj] !== hookEnvProjId
+  );
   const hasLegacyAttention = Array.isArray(state.pendingAttention) && state.pendingAttention.length > 0;
-  if (ctrlDirty || deferredCompletedIds.length > 0 || touchedCacheKeys.size > 0 || hasLegacyAttention) {
+  if (
+    ctrlDirty ||
+    wsProjDirty ||
+    deferredCompletedIds.length > 0 ||
+    touchedCacheKeys.size > 0 ||
+    hasLegacyAttention
+  ) {
     try {
       updatePluginState(dataDir, (latest) => {
+        if (wsProjDirty) {
+          latest.workspaceProjects[wsHashForProj] = hookEnvProjId;
+        }
         if (ctrlDirty) {
           latest.controllers[convId] = {
             ...(latest.controllers[convId] || {}),
@@ -1339,6 +1438,8 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
     return;
   }
 
+  const inlineReport = extractTailInlineReport(selfTp);
+  const isInlineDecision = inlineReport?.kind === 'decision';
   const summary = workerRow.topic || info.goal || convId.slice(0, 8);
   const isLockedWorker =
     resolved.effective.exclusiveLeaseEnabled !== false &&
@@ -1352,7 +1453,7 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
       ['ACTIVE', 'WORKING', 'RUNNING'].includes(normalizeStatusHead(s.status))
   );
 
-  // Phase 1 locked state update: atomically mark this worker pendingSilentDone and inspect peers
+  // Phase 1 locked state update: atomically mark this worker pendingSilentDone (unless pausing for decision) and inspect peers
   let allOthersDone = false;
   const peerCompletedItems = [];
   const completedStateKeys = [convId];
@@ -1368,23 +1469,25 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
       st.workers[selfKey] = {
         ...(selfMatch?.entry || {}),
         lastReportedStep: currentStep,
-        pendingSilentDone: true,
+        pendingSilentDone: !isInlineDecision,
         summary,
         updatedAt: Date.now(),
       };
 
-      allOthersDone = otherActive.every((s) => {
-        const pm = findWorkerStateEntry(st.workers, s.conversationId);
-        return Boolean(pm?.entry?.pendingSilentDone);
-      });
+      if (!isInlineDecision) {
+        allOthersDone = otherActive.every((s) => {
+          const pm = findWorkerStateEntry(st.workers, s.conversationId);
+          return Boolean(pm?.entry?.pendingSilentDone);
+        });
 
-      for (const s of otherActive) {
-        const pm = findWorkerStateEntry(st.workers, s.conversationId);
-        if (pm?.entry?.pendingSilentDone) {
-          completedStateKeys.push(pm.key);
-          peerCompletedItems.push(
-            `${s.conversationId.slice(0, 8)} (${s.topic || pm.entry.summary || '-'})`
-          );
+        for (const s of otherActive) {
+          const pm = findWorkerStateEntry(st.workers, s.conversationId);
+          if (pm?.entry?.pendingSilentDone) {
+            completedStateKeys.push(pm.key);
+            peerCompletedItems.push(
+              `${s.conversationId.slice(0, 8)} (${s.topic || pm.entry.summary || '-'})`
+            );
+          }
         }
       }
     });
@@ -1400,22 +1503,36 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
   }
 
   const shouldWake = Boolean(
-    resolved.effective.notifyOnSingleTaskDone || isLockedWorker || allOthersDone
+    isInlineDecision || resolved.effective.notifyOnSingleTaskDone || isLockedWorker || allOthersDone
   );
 
-  // Record worker stage completion in workspace priority inbox (P1 for milestone/lock, P2 for single routine)
+  // Record worker stage completion or inline decision in workspace priority inbox
   try {
-    upsertInboxItem(dataDir, regFound.workspace, {
-      dedupKey: `stop:${convId.slice(0, 8)}:${currentStep}`,
-      priority: isLockedWorker || allOthersDone ? 'P1' : 'P2',
-      kind: allOthersDone ? 'batch_done' : 'worker_done',
-      source: 'hook',
-      convId,
-      title: allOthersDone
-        ? `阶段活跃任务已全部完成 (${summary})`
-        : `专职会话完成阶段运行 (${summary})`,
-      summary: `会话 ${convId.slice(0, 8)} 停稳于步数 ${currentStep}${isLockedWorker ? '（持独占锁，待核验交锁）' : ''}`,
-    });
+    if (isInlineDecision) {
+      upsertInboxItem(dataDir, regFound.workspace, {
+        dedupKey: `decision:${convId.slice(0, 8)}`,
+        priority: 'P0',
+        kind: 'decision',
+        source: 'hook',
+        convId,
+        title: `子任务请求拍板 (${summary})`,
+        summary: inlineReport.rawLine,
+      });
+    } else {
+      upsertInboxItem(dataDir, regFound.workspace, {
+        dedupKey: `stop:${convId.slice(0, 8)}:${currentStep}`,
+        priority: isLockedWorker || allOthersDone ? 'P1' : 'P2',
+        kind: allOthersDone ? 'batch_done' : 'worker_done',
+        source: 'hook',
+        convId,
+        title: allOthersDone
+          ? `阶段活跃任务已全部完成 (${summary})`
+          : `专职会话完成阶段运行 (${summary})`,
+        summary: inlineReport?.rawLine
+          ? `${inlineReport.rawLine}${isLockedWorker ? '（持独占锁，待核验交锁）' : ''}`
+          : `会话 ${convId.slice(0, 8)} 停稳于步数 ${currentStep}${isLockedWorker ? '（持独占锁，待核验交锁）' : ''}`,
+      });
+    }
     recordKnownWorkspace(dataDir, regFound.workspace);
   } catch {
     // ignore inbox persistence errors
@@ -1423,9 +1540,10 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
 
   if (shouldWake) {
     const items = [`${convId.slice(0, 8)} (${summary}, 步数 ${currentStep})`, ...peerCompletedItems];
-    const receipt =
-      `[CT_AUTO_RECEIPT] 以下专职会话已完成当前阶段运行（Stop 自动补发回执）：` +
-      `${items.join('；')}。工作区: ${regFound.workspace}。请核查尾步结果、更新台账并按需向用户输出阶段汇总。`;
+    const receipt = isInlineDecision
+      ? `[CT_REPORT:DECISION] 专职会话 ${convId.slice(0, 8)} (${summary}) 请求拍板：${inlineReport.rawLine}`
+      : `[CT_AUTO_RECEIPT] 以下专职会话已完成当前阶段运行（Stop 自动补发回执）：` +
+        `${items.join('；')}。${inlineReport?.rawLine ? `尾步汇报: ${inlineReport.rawLine}。` : ''}工作区: ${regFound.workspace}。请核查尾步结果、更新台账并按需向用户输出阶段汇总。`;
 
     const inboxForGate = loadWorkspaceInbox(dataDir, regFound.workspace);
     const gate = evaluateFocusGate(inboxForGate.focus, {
@@ -1477,7 +1595,7 @@ function handleStop(payload, regFound, parsedReg, resolved, dataDir, hintPath, c
       });
     } else {
       try {
-        sendAgentApiMessage(ctrlId, '[CT阶段回执]', receipt);
+        sendAgentApiMessage(ctrlId, '[CT阶段回执]', receipt, hintPath, regFound.workspace);
         clearDeferredReceipt(dataDir, regFound.workspace);
         // Phase 2 short lock: clear pendingSilentDone only for delivered workers
         updatePluginState(dataDir, (st) => {
@@ -1733,7 +1851,7 @@ function run() {
   });
 
   if (eventName === 'SessionStart') {
-    handleSessionStart(regFound, parsedReg, resolved, dataDir, convId);
+    handleSessionStart(regFound, parsedReg, resolved, dataDir, hintPath, convId);
   } else if (eventName === 'PreInvocation') {
     handlePreInvocation(payload, regFound, parsedReg, resolved, dataDir, hintPath, convId);
   } else if (eventName === 'Stop') {

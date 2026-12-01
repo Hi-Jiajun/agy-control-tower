@@ -3,26 +3,36 @@
 **[简体中文](README.md) | [English](README.en.md)**
 
 [![CI](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml/badge.svg)](https://github.com/Hi-Jiajun/agy-control-tower/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-1.11.0-0ea5e9)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.12.0-0ea5e9)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-339933)](package.json)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-8b5cf6)](plugin/plugin.json)
 
-面向 **Google Antigravity** 的通用常驻主交流总控（Chief-of-Staff）原生插件。它在任意工作区建立一条**轻量、常驻、不亲自啃大代码与大日志**的主对话指挥线，统一统筹需求拆解、隐藏执行面调度（原生 `swarm` / `invoke_subagent` / `run_workflow`）、冷热解耦零 Token 后台哨兵、独占资源单锁、三层长期路线图 DAG，以及原生 Antigravity 设计风格的实时 SSE 可视化控制面板。
+面向 **Google Antigravity** 的常驻任务总控（Chief-of-Staff）原生插件。它帮你在任意项目建立**一条干净清醒的主对话 + 右侧实时可视化控制面板**：主会话专心和你聊需求、拆方案、做验收，把耗时的读大代码、改多文件、跑编译测试统统交给后台（原生 `swarm` / `invoke_subagent` / `run_workflow`）并行完成，彻底解决长项目「越聊越笨、窗口乱飞、并发撞车」的问题。
 
 ---
 
-## 为什么需要 Control Tower？
+## 它解决什么痛点？相比普通插件有什么不同？
 
-在复杂或多天跨度的 Antigravity 项目中，单会话一竿子到底或多窗口混跑往往会遇到五大痛点：
+在跨多天、多模块的真实开发项目里，直接用单窗口硬聊或手动开一堆窗口，通常会遇到这 5 个让人头疼的问题：
 
-1. **主对话上下文迅速膨胀老化**：主会话既聊架构又亲自读几千行日志改代码，几轮压缩后开始遗忘红线。
-2. **左侧顶层会话栏无限膨胀**：频繁新开顶层窗口导致会话列表失控，难以追踪哪个窗口在干什么。
-3. **并行子代理互踩文件或抢占独占设备**：多个任务同时改同一批文件或争抢真机/测试端口，缺乏所有权与租约门禁。
-4. **后台完成通知打断前台深度讨论**：用户正与主会话推演方案时，后台任务抢占回合插嘴打断思路。
-5. **模型错配与频繁切层损耗缓存**：短对话总控频繁跨模型切层浪费冷输入，而并发 worker 又缺乏显式舒适区配模。
+1. **主窗口越聊越健忘**：同一个对话既讨论架构，又塞进几千行报错日志和几十次改代码过程，上下文反复压缩后开始忘掉你前面交代的规矩。
+2. **左侧聊天栏窗口爆炸**：每做一个子功能就新开一个聊天窗口，十几个窗口混在一起，根本分不清哪个跑完了、哪个卡住了。
+3. **多任务互改同一文件或抢测试环境**：两个子代理同时改同一个目录互相覆盖，或者同时连同一台真机/测试端口导致崩溃。
+4. **正在聊方案时被后台弹窗频繁打断**：你正和主模型深入推演方案，后台跑完一个小任务就突然插话打断思路。
+5. **模型与思考档位一刀切**：简单查资料用了最慢的重型档位白白烧额度，复杂攻坚或 `Orchestrator` 规划与执行阶段却没法按场景单独调档。
 
-**Control Tower** 通过「四事件定向感知 Hooks + 零依赖实时 SSE Aux Pane 看板 + 按需加载总控规程 Skill」提供开箱即用的工程化闭环，且对未启用控制塔的普通工作区保持 **100% 静音零干扰**（`components.rules === 0`）。
+### 相比常见规则包或状态监控插件的差异优势
+
+| 对比维度 | 普通全局规则 / 提示词包 | 单纯的会话状态查看器 | **Control Tower 原生插件** |
+| --- | --- | --- | --- |
+| **平时聊普通小问题** | 常驻塞入长规则，拖慢所有普通对话 | 无调度能力 | **`components.rules === 0` 零全局污染**，未开启项目 100% 静默零开销 |
+| **对代码仓库的侵入性** | 必须在仓库里放一堆配置文件 | 只读无法协作记账 | 支持**项目内保存**与**插件目录独立托管（零改仓库文件）**双模式一键切换 |
+| **多任务并发防冲突** | 靠口头叮嘱，子任务经常误改状态表 | 只能看，拦不住越界修改 | **`PreToolUse` 钩子真拦截**非总控改台账 + 路线图目录冲突预警 + 单锁/多槽位设备锁 |
+| **模型与思考强度控制** | 手写硬编码模型名 | 无配置能力 | **全站 14 处选择器均按模型精确匹配独立思考档位**，支持 **`Orchestrator` 规划+执行双阶段独立选档**与专属 **`/boost` 深度攻坚模型** |
+| **Boost 深度攻坚闭环** | 手工新开窗口，结论和主线脱节；纯文本 `/boost` 假绿失效 | 仅看父会话，易误报卡死 | **双模式真实生效**（总控内 `[CT_BOOST_DISPATCH]` 无人值守直派 + 官方 `CreateConversation` 空白预建手选 `/` 芯片）+ 抗截断双态真源（`BOOST 已激活` vs `未激活(纯文本)`）+ 2 层管线透视防卡死误报 + **一键汇回总控** |
+| **无额外 CLI 工具可用性** | 依赖外部脚本，缺命令即报错 | 仅限本地展示 | **零第三方 npm 依赖**；无可选 `agentapi` 时自动切换复制指令与回复首行标记自动入箱 |
+| **问题排查与社区反馈** | 手工翻找日志，容易泄露本地路径 | 无统一诊断 | 内置中文运行日志中心 + **一键复制脱敏反馈诊断包**（自动抹除路径/IP/令牌） |
 
 ---
 
@@ -81,26 +91,25 @@ agy plugin install ./plugin
 
 ### 3. 在任意项目启动总控与看板
 
-1. 在 Antigravity 右侧辅助面板（Aux Pane）打开 **Control Tower**，在首次引导页按需点击选择台账模式并一键初始化：
-   - **工作区标准模式（推荐）**：创建 `.agents/SESSION-REGISTRY.md`，便于随项目沉淀归档；
-   - **零侵入托管模式（纯净仓）**：将台账托管于 `<appData>/plugin_data/control-tower/`，对业务 Git 仓库保持 **0 新增文件**（后续也可随时在「设置 -> 当前工作区」切换）。
-2. 新建一个主交流总控会话（默认推荐单模型 **`Gemini 4 Neon (XHigh)`**），点击插件推荐提示词或直接发送：
-   > `启用 control-tower 总控规程，对当前工作区执行纯只读冷启动盘点，并初始化或核对 SESSION-REGISTRY.md。`
+1. 在 Antigravity 右侧辅助面板（Aux Pane）打开 **Control Tower**，在首次引导页一键启用：
+   - **保存在项目目录（推荐）**：创建 `.agents/SESSION-REGISTRY.md`，方便随代码仓沉淀归档；
+   - **插件目录独立托管（不改仓库）**：将台账保存在 `<appData>/plugin_data/control-tower/`，不在业务 Git 仓库新增任何文件（纯软件项目可顺手取消勾选「独占设备/测试环境锁」）。
+2. 点击引导页或台账页的「**复制总控开场词**」，新建一个主对话（默认推荐 **`Gemini 4 Neon / 超高 Extra High`**）粘贴发送，总控即会自动完成只读摸底并登记上岗。
 
 ---
 
-## Aux Pane 实时控制面板导览
+## 右侧 Control Tower 实时面板导览
 
-面板严格遵循 Google Antigravity 原生克制灰阶、宿主语义 Token 直绑与渐进式披露设计：采用双行紧凑磨砂吸顶顶栏（`<= 88px`）、GPU 滑动标签指示条、分组原生 `<select>` 模型选择器及 `stateSig` 零载荷静默轮询短路，在 `360px` 超窄侧栏至宽屏下均保持零横向溢出与丝滑响应：
+面板贴合 Google Antigravity 原生视觉与亮暗主题变量，采用双行紧凑磨砂顶栏、GPU 滑动指示条与 `stateSig` 静默轮询短路，在 `360px` 超窄侧栏到宽屏下均保持零横向溢出：
 
 | 页签 | 核心视图与一键交互能力 |
 | --- | --- |
-| **总览** | **现役总控卡置顶**（在线状态绿点、压缩阈值进度、一键跳转、发送 `/learn`、登记/换届、一键预授权接班）；**独占单锁租约**（`IDLE` 自动一行静默收敛，持锁态展开详情并支持一键释放）；**零 Token 哨兵收件箱**（`P0/P1/P2` 分级、`0` 未读自动降噪、有待办时一键汇总投递总控） |
-| **执行面** | 四执行面统一态势网格（Swarm / Subagent / Workflow / 顶层会话，非零活跃项微绿高亮）、原生 Swarm 成员实时步数与工作树隔离徽章（含一键通知回收 `waiting` 休眠成员）、白名单受控直派表单及内嵌搜索式裸 ID 尾步探针 |
-| **路线图** | 按需启用的 `L1 ROADMAP.md` 北极星在线编辑与 `L2 roadmap.json` 分支依赖树：实时计算 `READY` / `ACTIVE` / `BLOCKED` 语义左边框、拦截循环依赖、预警并行文件所有权（Ownership）重叠、内联预览 `.agents/handoffs/` 契约并一键交总控隐藏面派单 |
-| **队列** | 待调度任务队列卡片流，支持按需展开新增表单、预设分层调度路线（`L1~L4`）下拉选择与两段式防误删内联确认 |
-| **台账** | 置顶提供 6 套即用调度与换届提示词模板一键复制（兼容跨源 iframe 同步手势剪贴板兜底），下方附带 SHA-256 乐观锁保护的 `SESSION-REGISTRY.md` 源文件编辑器 |
-| **设置** | 内嵌三段滑动胶囊隔离管理「**插件运行 / 全局策略 / 当前工作区**」三层配置；全站 13 处模型字段采用带职责分组的原生 `<select>` 并动态同步自定义白名单；支持在线覆写路由/模板正文及筛选查看脱敏飞行诊断日志 |
+| **总览** | **当前总控会话**（在线绿点、压缩进度、总控 Boost 激活态徽章、一键打开会话、一键发起 `/boost` 攻坚、自包含 `[CT_LEARN_REQUEST]` 总结经验、修改/接班、达提醒线一键新开接班会话）；**独占设备与环境锁**（空闲自动一行折叠，原生支持单锁与第 1 节 `### 1.x` 多槽位锁独立编辑/释放）；**后台提醒收件箱**（正在聊天时自动免打扰，一键汇总发给总控） |
+| **子任务** | 一屏统览 **Swarm 协作组、后台子代理、自动化工作流与独立聊天窗口**，支持一键通知清理已完成 Swarm 成员、新建/登记独立会话（含 `/plan` / `/boost` / `/teamwork` / `/goal` 模式胶囊与**双模式斜杠通道**：`总控内执行` / `独立窗口空白预建`，未装 `agentapi` 或无 LS 自动降级复制）、**本项目 `/boost` 深度攻坚追踪（区分 `BOOST 已激活` 与 `未激活(纯文本)`）与成果一键汇回总控**及会话 ID 进度查询 |
+| **路线图** | 大项目可选开启：在线编辑项目总目标（`ROADMAP.md`）与子任务依赖图（`roadmap.json`），实时标出可开工（`READY`）/ 等待前置（`BLOCKED`）状态、拦截循环依赖、提醒并行目录冲突、预览 `.agents/handoffs/` 交接单并一键交后台执行、发起 **`/boost` 深度攻坚**（总控内直派）或 **空白 `/boost` 窗**（手选芯片） |
+| **待办** | 待办任务卡片列表，支持按直观任务类型（`只读速查 / 常规开发 / 疑难攻坚 / 集成验收`）管理与两步内联防误删确认 |
+| **台账** | 置顶 6 套直白中文提示词模板一键复制，下方提供带 SHA-256 防覆盖保护的 `SESSION-REGISTRY.md` 在线编辑器（历史归档超过 50 条支持一键拆分至 `SESSION-ARCHIVE.md`） |
+| **设置** | 分栏管理「**运行与日志 / 模型与规则 / 当前项目**」：全站 **14 处模型选择器**均配对按模型真实能力联动的**独立思考强度下拉框**（`Neon / Hydrogen` 四档 `Extra High / High / Medium / Low`，`Carbon / Claude 5.5` 三档 `High / Medium / Low`，`GPT-OSS 120B` 固定 `Medium`，自定义模型开放完整档位），选中 `Orchestrator` 自动展开**规划阶段 + 执行阶段**双模型与档位配置；默认开放兼容模式并内置**一键复制脱敏反馈诊断包** |
 
 ---
 
@@ -119,22 +128,24 @@ agy plugin install ./plugin
 - **冷热解耦零 Token 哨兵与焦点防打扰门禁（Focus Gate）**：Sidecar 后台与 Hook 节流双引擎 0 Token 巡检报错、卡死（Stuck）与高压缩老化，分级沉淀至 `inbox.json`（`P0` 紧急阻塞 / `P1` 阶段收口 / `P2` 例行）；用户前台连续对话期间自动暂缓抢占式唤醒。
 - **`PreToolUse` 全通道台账写保护与双证换届闭环**：同时拦截内置 `write_file` / `edit_file` 与 MCP 批量编辑工具（`apply_edits` / `call_mcp_tool`），防止并行 worker 误改台账；总控累计压缩达阈值（默认 `5` 次，可调可忽略）时支持看板一键生成预填交接卡并预授权新总控平滑接班。
 - **三层混合路线图 DAG 与文件所有权冲突预警**：大型项目可一键开启 `L1 ROADMAP.md` + `L2 roadmap.json` + `L3 SESSION-REGISTRY.md`，自动计算就绪（`ready`）分支、拦截循环依赖与并行文件所有权（Ownership）重叠，并支持看板一键派单与 `[CT_REPORT:DONE]` 自动联动。
-- **智能双触发 `/learn` 经验沉淀闭环**：专职会话严禁私改 `AGENTS.md` 或全局规则，仅在完工回执提炼可选经验候选；总控在阶段收口或识别纠偏信号（带 15 分钟冷却防刷屏）时按原生 `/learn` 规范生成审批提案。
+- **智能双触发 `/learn` 经验沉淀闭环**：专职会话严禁私改 `AGENTS.md` 或全局规则，仅在完工回执提炼可选经验候选；看板「总结经验」发送无需 UI 芯片即可 100% 生效的自包含 **`[CT_LEARN_REQUEST]`** 结构化复盘指令；总控在阶段收口或识别纠偏信号（带 15 分钟冷却防刷屏）时生成 `learning_proposal.md` 供用户审批。
+- **公开 API 能力边界透明化与双模式 `/` 闭环**：在官方 `POST /product.v1.ConversationService/CreateConversation` 与 `agentapi` 创建的纯文本会话中，**常规内置工具、已启用 MCP 工具与显式 `read_file` 加载 `SKILL.md` 的插件技能 100% 正常可用**，但服务端不会将纯文本 `/boost`、`/plan`、`/teamwork`、`/goal`、`/learn` 解析为结构化 `/` 芯片。本插件仅使用官方公开接口，提供 **无人值守总控内直派**（`[CT_BOOST_DISPATCH]` + `invoke_subagent` 显式 `Model="inherit"`）与 **独立窗口空白预建**（省略 `prompt` + 复制纯净正文 + 弹窗引导输入 `/` 点选芯片）双模式，并通过 `transcript.jsonl` + 同目录 `transcript_full.jsonl` 有界回查抗截断拆分 `BOOST 已激活` 与 `未激活(纯文本)`，彻底消除假绿。
 - **本地纵深安全防护**：Sidecar 仅监听 `127.0.0.1`，内置 `timingSafeEqual` 恒定时间鉴权、`Host` 防 DNS 重绑定校验、`Origin` 主机名精确解析与 `Sec-Fetch-Site: cross-site` 拦截；飞行日志自动脱敏三端个人路径、内网 IP 与敏感凭据。
 
 ---
 
-## L0-L4 实证舒适区模型路由默认表
+## 全场景独立思考模式与默认推荐路由表
 
-基于大规模真实会话遥测（缓存命中率、跨模型切层冷输入开销与编辑失配率），内置默认采用**「全最高思考档位 + 动静分流」**策略（可在看板「设置」页按全局或单工作区自由下拉切换，或开启「自定义白名单」动态注入其他模型）：
+基于上万步真实会话遥测（上下文缓存命中率、切模型冷输入开销与编辑失配率），面板在**全局 6 大场景、当前项目覆盖与每次派发**处均提供**「纯净模型选择 + 按模型精确匹配的独立思考档位」**，选中 **`Orchestrator`** 时更可分别指定**规划阶段**与**执行阶段**的模型和思考档位：
 
-| 层级 | 典型场景 | 默认首选模型 | CLI / Swarm 显式 ID | 设计依据 |
+| 场景 | 典型工作内容 | 内置默认组合 | CLI / Swarm 标识 | 为什么这样配 |
 | --- | --- | --- | --- | --- |
-| **L0 常驻总控** | 需求拆解、派单裁决、资源锁与台账维护、换届收口 | 单模型 **`Gemini 4 Neon (XHigh)`** | `gemini-4-neon-xhigh` | 短对话多轮交互零切层冷输入损耗、无 `[plan review]` 额外往返，长程稳健性最高 |
-| **L1 轻扫归档** | 多源只读检索、大日志筛查、合规审计、文档归档 | 单模型 **`Gemini 4 Hydrogen (XHigh)`** | `gemini-4-hydrogen-xhigh` | 单层极速直出，配额效率最优 |
-| **L2 常规开发** | 多文件功能实现、子系统排障、单测补齐、Swarm 主力 worker | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | 规划写透后高速执行；原生 `swarm` 下稳定高缓存命中且低编辑失配率 |
-| **L3 疑难攻坚** | 跨层死坑根因定位、复杂并发竞态、核心架构重构审查 | **`Orchestrator (Carbon)`** | `gemini-pro-orchestrator` | 旗舰 `Carbon (High)` 深度规划推理 + 高速执行落地（无 `Carbon` 时平滑替补 `Neon`） |
-| **L4 合流发布** | 多分支集成验收、全量门禁复核、里程碑发布 | **`Orchestrator (Neon Extra High)`** | `gemini-pro-orchestrator-neon` | 兼顾全局合流复核深度与多步验证执行速度 |
+| **总控会话** | 需求沟通、任务拆解、设备锁与台账维护、换届交接 | **`Gemini 4 Neon / 超高 Extra High`** | `gemini-4-neon-xhigh` | 短对话多轮互动不跨模型切层，缓存命中率最高、响应稳健 |
+| **只读速查** | 代码搜索、阅读大日志、核对配置与整理归档 | **`Gemini 4 Hydrogen / 超高 Extra High`** | `gemini-4-hydrogen-xhigh` | 单层极速直出，省额度且准确率高（也可按需调为 `Medium / Low`） |
+| **常规开发** | 功能实现、修 Bug、补单测、Swarm 主力编码成员 | **`Orchestrator`（规划 `Neon Extra High` -> 执行 `Hydrogen Extra High`）** | `gemini-pro-orchestrator-neon` | 先把修改路径与测试命令规划透彻，再交高速执行层一次落地 |
+| **疑难攻坚** | 复杂崩溃定位、深层并发竞态、跨模块核心重构 | **`Gemini 4 Carbon / 高思考 High`**（或 `Orchestrator Carbon`） | `gemini-4-carbon-high` / `gemini-pro-orchestrator` | 旗舰 `Carbon` 深度推理兜底（无 `Carbon` 账号可一键改选 `Neon`） |
+| **深度攻坚 (`/boost`)** | 反复卡壳的底层逆向、多轮独立证伪复核与极端难题 | **`Gemini 4 Neon / 超高 Extra High`** | `gemini-4-neon-xhigh` | 配合 Antigravity 原生 `/boost` 多阶段深挖与 2 层管线透视，结论可一键汇回总控 |
+| **集成验收** | 多分支代码合流、全量回归门禁、发版前检查 | **`Orchestrator`（规划 `Neon Extra High` -> 执行 `Hydrogen Extra High`）** | `gemini-pro-orchestrator-neon` | 兼顾多模块合并复核深度与批量测试执行速度 |
 
 ---
 
@@ -169,7 +180,7 @@ control-tower/
 │   ├── ct-miner.mjs                 # 只读遥测与黑匣子聚类复盘工具
 │   ├── ct-doctor.mjs                # 实装健康探针（版本、残留、宿主 Sidecar 进程与快照体检）
 │   └── ct-release.mjs               # 发布前自动快照、旧驻留 Sidecar 自动优雅回收与一键秒回滚
-└── tests/                           # 基于内置 node:test 的 31 项单测与 16 份脱敏事故回放库
+└── tests/                           # 基于内置 node:test 的 32 项单测与 17 份脱敏事故回放库
 ```
 
 ---

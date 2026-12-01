@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   appendFlightEvent,
+  buildDiagnosticReport,
   clearFlightLogs,
+  FLIGHT_EVENT_LABELS,
   getFlightLogPath,
   readFlightEvents,
   sanitizeLogString,
@@ -183,6 +185,92 @@ test('Ring 2 telemetry miner clusters sandbox cache drops, edit mismatches, and 
     assert.ok(md.includes('新版 Orchestrator vs 纯单模型实测对比'));
     assert.ok(md.includes('新版 Orchestrator (纯规划/直答)'));
     assert.ok(md.includes('PROP-CACHE-SWITCH'));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('buildDiagnosticReport preserves Markdown blank lines, masks UUIDs in detail, includes boostModel, and redacts header/key secrets', () => {
+  const sb = makeSandbox('ct-diag-report-');
+  try {
+    const dataDir = join(sb.dir, 'plugin_data');
+    const fakeKey = 'sk-' + 'proj-' + 'abcdefghijklmnopqrstuvwxyz1234';
+    const fakeGKey = 'AI' + 'zaSyD1234567890abcdefghijklmno';
+    const cleanHeaders = sanitizeLogString(
+      `x-sidecar-token: topsecret123 x-antigravity-csrf-token=csrf999 ANTIGRAVITY_CSRF_TOKEN=envcsrf777 Authorization: Basic dXNlcjpzZWNyZXQ= key=${fakeKey} alt=${fakeGKey}`
+    );
+    assert.equal(cleanHeaders.includes('topsecret123'), false);
+    assert.equal(cleanHeaders.includes('csrf999'), false);
+    assert.equal(cleanHeaders.includes('envcsrf777'), false);
+    assert.equal(cleanHeaders.includes('dXNlcjpzZWNyZXQ='), false);
+    assert.equal(cleanHeaders.includes(fakeKey), false);
+    assert.equal(cleanHeaders.includes(fakeGKey), false);
+
+    const rawUuid = makeConvId('a', 'b', '4', '9', 'c');
+    const errUuid = makeConvId('e', 'f', '4', '8', 'd');
+    appendFlightEvent(dataDir, {
+      level: 'warn',
+      source: 'sidecar',
+      event: 'boost_relay_deliver_failed',
+      conv: rawUuid,
+      message: `Relay failed for ${rawUuid}`,
+      detail: { nested: { targetConv: rawUuid }, note: `ref ${rawUuid}` },
+    });
+    appendFlightEvent(dataDir, {
+      level: 'error',
+      source: 'sidecar',
+      event: 'api_internal_error',
+      conv: errUuid,
+      message: `Fatal dispatch failure for ${errUuid}`,
+      detail: { failedConv: errUuid },
+    });
+
+    const report = buildDiagnosticReport({
+      dataDir,
+      pluginMeta: { version: '1.12.0' },
+      agentApiAvailable: false,
+      workspaceSummary: {
+        bound: true,
+        registryExists: true,
+        registryMode: '.agents/SESSION-REGISTRY.md',
+        contentBytes: 4096,
+        leaseSlots: 1,
+        activeSessions: 2,
+        archivedTotal: 3,
+        unreadCounts: { P0: 0, P1: 1, P2: 0, total: 1 },
+      },
+      effectiveSettings: {
+        modelGuardPolicy: 'compatible',
+        l0ControllerModel: 'Gemini 4 Neon (XHigh)',
+        l2StandardModel: 'Orchestrator (Neon Extra High)',
+        boostModel: 'Gemini 4 Carbon (High)',
+        dispatchSurfacePolicy: 'hidden_first',
+        exclusiveLeaseEnabled: true,
+        registryWriteGuard: 'ask',
+        logVerbose: true,
+      },
+    });
+
+    assert.equal(report.settings.boostModel, 'Gemini 4 Carbon (High)');
+    assert.ok(report.markdown.includes('</summary>\n\n### 1. 运行环境与组件自检'));
+    assert.ok(report.markdown.includes('\n\n### 2. 生效配置摘要'));
+    assert.ok(report.markdown.includes('Gemini 4 Carbon (High)'));
+    assert.equal(report.markdown.includes(rawUuid), false, 'Markdown must mask full UUIDs');
+    assert.equal(report.markdown.includes(errUuid), false, 'Markdown must mask full error UUIDs');
+    const fullReportSerialized = JSON.stringify(report);
+    assert.equal(fullReportSerialized.includes(rawUuid), false, 'Entire JSON report must mask full UUIDs');
+    assert.equal(
+      fullReportSerialized.includes(errUuid),
+      false,
+      'report.summary.recentErrors must mask full UUIDs'
+    );
+    const warnEv = report.events.find((e) => e.event === 'boost_relay_deliver_failed');
+    assert.ok(warnEv?.detail?.nested?.targetConv?.startsWith(`#${rawUuid.slice(0, 8)}`));
+    assert.ok(report.summary.recentErrors[0]?.message?.includes(`#${errUuid.slice(0, 8)}`));
+    assert.ok(FLIGHT_EVENT_LABELS.boost_relay_deliver_failed);
+    assert.ok(FLIGHT_EVENT_LABELS.stop_wake_deferred_focus_gate);
+    assert.ok(FLIGHT_EVENT_LABELS.deferred_receipt_injected);
+    assert.ok(FLIGHT_EVENT_LABELS.api_internal_error);
   } finally {
     sb.cleanup();
   }

@@ -169,4 +169,162 @@ test('registry parses and mutates Sections 1..5 cleanly while sanitizing markdow
   assert.ok(roll1.nextArchiveMd.includes('里程碑 1'));
   const roll2 = rolloverArchivedSessions(roll1.nextRegistryMd, roll1.nextArchiveMd, { keepCount: 10 });
   assert.equal(roll2.rolledCount, 0);
+
+  // v1.12.0: Multi-slot Section 1 lease parsing & isolated per-slot update/release
+  const multiSlotMd = `# 双槽位测试台账
+
+## 一、当前独占资源租约
+
+### 1.1 电视真机独占锁
+
+| 字段 | 当前值 |
+| --- | --- |
+| **锁状态** | \`LOCKED\` |
+| **持锁会话** | \`worker-tv-1\` |
+| **独占对象与任务** | 电视硬件设备 |
+| **租约起始时间** | \`04:03\` |
+| **允许操作范围与保护现场** | 保持静音息屏 |
+| **交还解锁判据** | 还原音量 |
+
+### 1.2 影音库与烘焙栈应用锁
+
+| 字段 | 当前值 |
+| --- | --- |
+| **锁状态** | \`UNLOCKED\` |
+| **持锁会话** | \`-\` |
+| **独占对象与任务** | 媒体服务容器栈 |
+| **租约起始时间** | \`-\` |
+| **允许操作范围与保护现场** | 禁止触碰备份盘 |
+| **交还解锁判据** | 服务稳态 |
+
+## 二、常驻主交流总控会话
+- **当前现役总控会话**：\`ctrl-1\`（状态：\`ONLINE\`）
+`;
+  const parsedMulti = parseRegistry(multiSlotMd);
+  assert.equal(parsedMulti.leases.length, 2);
+  assert.ok(parsedMulti.lease.lockStatus.includes('LOCKED'), 'Held first slot must not be overwritten by later UNLOCKED slot');
+  assert.equal(parsedMulti.lease.holder, 'worker-tv-1');
+
+  const updatedSlot0 = updateLeaseSection(multiSlotMd, {
+    slotIndex: 0,
+    lockStatus: 'UNLOCKED',
+    holder: '-',
+    since: '-',
+    resource: '电视硬件设备(已测完)',
+  });
+  const reParsed = parseRegistry(updatedSlot0);
+  assert.equal(reParsed.leases[0].lockStatus, 'UNLOCKED');
+  assert.equal(reParsed.leases[0].resource, '电视硬件设备(已测完)');
+  assert.equal(reParsed.leases[1].resource, '媒体服务容器栈', 'Slot 1 resource must stay intact when editing Slot 0');
+});
+
+test('plain-Chinese headings work across parse and all mutators, updateControllerSection preserves defaultModel with appendHistory, and boostTemplate is extracted', () => {
+  const templatesPath = join(process.cwd(), 'plugin', 'skills', 'control-tower', 'references', 'templates.md');
+  const templates = extractTemplates(templatesPath);
+  assert.ok(templates.boostTemplate.includes('深度攻坚'), 'extractTemplates must extract 4.6 boostTemplate body');
+  assert.equal(
+    /^\/boost(?=$|\s)/i.test(templates.boostTemplate.trim()),
+    false,
+    '4.6 boostTemplate must NOT start with pseudo plain-text /boost prefix'
+  );
+  assert.ok(templates.boostTemplate.includes('Model="inherit"'), '4.6 boostTemplate must mandate explicit Model="inherit"');
+  assert.ok(templates.boostTemplate.includes('<controllerId>'));
+
+  const ctrlId = makeConvId('c', '2', '4', '8', 'a');
+  const workerId = makeConvId('b', '3', '4', '8', 'f');
+  let md = `# 精简中文标题台账
+
+## 一、独占锁
+
+| 字段 | 当前值 |
+| --- | --- |
+| **锁状态** | \`IDLE\` |
+| **持锁会话** | \`-\` |
+| **独占对象与任务** | \`-\` |
+| **租约起始时间** | \`-\` |
+| **允许操作范围与保护现场** | \`-\` |
+| **交还解锁判据** | \`-\` |
+
+## 二、当前总控会话
+
+- **当前总控会话**：\`<尚未登记>\`（状态：\`STANDBY\`）
+
+### 换届历史
+
+| 任期 | conversationId | 状态 | 交接摘要 |
+| --- | --- | --- | --- |
+
+## 三、已登记独立会话
+
+| conversationId | 主题与目标 | 模型 / 工具 | 独占锁状态 | 当前状态 | 改动目录 / 产出 |
+| --- | --- | --- | --- | --- | --- |
+
+## 四、历史记录
+
+| conversationId | 里程碑 | 关键结论与交付摘要 |
+| --- | --- | --- |
+
+## 五、待办
+
+| 编号 | 任务简述 | 当前状态 | 建议路线 |
+| --- | --- | --- | --- |
+`;
+
+  md = updateLeaseSection(md, { lockStatus: 'LOCKED', holder: workerId, resource: '真机 A' });
+  md = updateControllerSection(md, {
+    controllerId: ctrlId,
+    status: 'ONLINE',
+    defaultModel: 'Gemini 4 Neon (XHigh)',
+    appendHistory: true,
+    summary: '首任接班并写入默认模型',
+  });
+  let parsed = parseRegistry(md);
+  assert.equal(parsed.lease.lockStatus, 'LOCKED');
+  assert.equal(parsed.controller.currentControllerId, ctrlId);
+  assert.equal(
+    parsed.controller.defaultModel,
+    'Gemini 4 Neon (XHigh)',
+    'updateControllerSection must insert missing model line even when appendHistory is true'
+  );
+  assert.equal(parsed.controller.handoverHistory.length, 1);
+
+  md = upsertActiveSessionRow(md, {
+    conversationId: workerId,
+    topic: '通俗标题兼容测试',
+    modelTool: 'Gemini 4 Carbon (High)',
+    lockStatus: '纯离线无锁',
+    status: 'ACTIVE',
+    paths: 'plugin/',
+  });
+  assert.equal(parseRegistry(md).activeSessions.length, 1);
+
+  md = archiveActiveSession(md, {
+    conversationId: workerId,
+    milestone: 'M1',
+    summary: '归档成功',
+  });
+  parsed = parseRegistry(md);
+  assert.equal(parsed.activeSessions.length, 0);
+  assert.equal(parsed.archivedSessions.length, 1);
+
+  for (let i = 2; i <= 7; i += 1) {
+    const wid = makeConvId('b', String(i), '4', '8', 'f');
+    md = upsertActiveSessionRow(md, {
+      conversationId: wid,
+      topic: `额外归档 ${i}`,
+      modelTool: 'Gemini 4 Neon (High)',
+      lockStatus: '纯离线无锁',
+      status: 'ACTIVE',
+      paths: '-',
+    });
+    md = archiveActiveSession(md, { conversationId: wid, milestone: `M${i}`, summary: `完成 ${i}` });
+  }
+  const rolled = rolloverArchivedSessions(md, '', { keepCount: 5 });
+  assert.equal(rolled.rolledCount, 2);
+  assert.equal(parseRegistry(rolled.nextRegistryMd).archivedSessions.length, 5);
+
+  md = upsertQueueRow(md, { id: 'Q1', summary: '待办写入测试', status: 'QUEUED', route: '常规开发' });
+  assert.equal(parseRegistry(md).queue.length, 1);
+  md = deleteQueueRow(md, 'Q1');
+  assert.equal(parseRegistry(md).queue.length, 0);
 });

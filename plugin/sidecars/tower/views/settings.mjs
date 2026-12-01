@@ -1,9 +1,21 @@
 import {
   escHtml as esc,
   formatFlightEventRow,
+  formatModelDisplay,
   formatWorkspaceLabel,
+  getFreshDiagnosticReport,
   summarizeDiagnosticsBadge,
 } from '../ui-logic.mjs';
+
+export function invalidateDiagnosticsCache(state) {
+  if (!state) return;
+  state.diagSeq = (state.diagSeq || 0) + 1;
+  state.diagInFlightKey = '';
+  state.lastDiagReport = null;
+  state.lastDiagReportWs = '';
+  state.lastDiagReportSig = '';
+  state.lastDiagReportAt = 0;
+}
 
 function setOvTag($, key, isWsOverride) {
   const el = $(`ov-tag-${key}`);
@@ -18,7 +30,7 @@ export function syncGlobalDocEditor(ctx, snap) {
   const docs = snap.settings?.docs || {};
   const d = docs[docName] || {};
   const hasGlobal = Boolean(d.hasGlobalOverride);
-  $('global-doc-badge').textContent = hasGlobal ? '已存在全局覆盖' : '使用内置基准';
+  $('global-doc-badge').textContent = hasGlobal ? '已自定义' : '默认模板';
   $('global-doc-badge').className = `badge ${hasGlobal ? 'badge-warn' : 'badge-muted'}`;
   if (!state.globalDocDirty && document.activeElement !== $('global-doc-editor')) {
     $('global-doc-editor').value =
@@ -32,7 +44,11 @@ export function syncWsDocEditor(ctx, snap) {
   const docs = snap.settings?.docs || {};
   const d = docs[docName] || {};
   const hasWs = Boolean(d.hasWorkspaceOverride);
-  $('ws-doc-badge').textContent = hasWs ? '已存在工作区覆盖' : `继承 (${d.source || 'builtin'})`;
+  $('ws-doc-badge').textContent = hasWs
+    ? '本项目已自定义'
+    : d.source === 'global'
+      ? '沿用全局自定义'
+      : '沿用默认模板';
   $('ws-doc-badge').className = `badge ${hasWs ? 'badge-warn' : 'badge-muted'}`;
   if (!state.wsDocDirty && document.activeElement !== $('ws-doc-editor')) {
     $('ws-doc-editor').value = d.content || '';
@@ -64,20 +80,24 @@ export function renderSettings(ctx, snap) {
     $('ps-sentinelIntervalSec').value = String(p.sentinelIntervalSec ?? 15);
     $('ps-focusCooldownSec').value = String(p.focusCooldownSec ?? 180);
     $('ps-stuckThresholdMin').value = String(p.stuckThresholdMin ?? 15);
+    if ($('ps-logVerbose')) $('ps-logVerbose').checked = Boolean(p.logVerbose);
   }
 
   // Layer 2: Global
+  const autoMap = { autonomous: '高自主模式', balanced: '均衡模式', strict: '严格请示模式' };
+  const mappedLabel = autoMap[eff.effectiveAutonomy] || eff.effectiveAutonomy || '均衡模式';
   const hostDesc = hp.available
-    ? `宿主权限检测: preset=${hp.permissionPreset || '-'} | exec=${hp.autoExecutionPolicy || '-'} -> 映射档位: ${eff.effectiveAutonomy || 'balanced'}`
-    : `未检测到宿主权限文件，跟随模式下默认采用 balanced 均衡档`;
+    ? `已识别当前宿主会话权限，自动跟随为「${mappedLabel}」`
+    : `未读取到宿主权限配置，跟随模式下默认采用「均衡模式」`;
   $('host-perm-summary').textContent = hostDesc;
   if (!state.settingsDirty.global) {
     setModelField('gs-l0ControllerModel', g.l0ControllerModel || 'Gemini 4 Neon (XHigh)');
     setModelField('gs-l1LightModel', g.l1LightModel || 'Gemini 4 Hydrogen (XHigh)');
     setModelField('gs-l2StandardModel', g.l2StandardModel || 'Orchestrator (Neon Extra High)');
-    setModelField('gs-l3DeepModel', g.l3DeepModel || 'Orchestrator (Carbon)');
+    setModelField('gs-l3DeepModel', g.l3DeepModel || 'Gemini 4 Carbon (High)');
+    setModelField('gs-boostModel', g.boostModel || 'Gemini 4 Neon (XHigh)');
     setModelField('gs-l4IntegrationModel', g.l4IntegrationModel || 'Orchestrator (Neon Extra High)');
-    $('gs-modelGuardPolicy').value = g.modelGuardPolicy || 'strict_gemini4';
+    $('gs-modelGuardPolicy').value = g.modelGuardPolicy || 'compatible';
     $('gs-customAllowedModels').value = Array.isArray(g.customAllowedModels)
       ? g.customAllowedModels.join(', ')
       : '';
@@ -103,10 +123,10 @@ export function renderSettings(ctx, snap) {
       $('ws-customRegistryRelPath').value = w.customRegistryRelPath || '';
       $('ws-custom-rel-wrap').classList.toggle('hidden', $('ws-registryMode').value !== 'workspace_custom');
 
-      ['l0ControllerModel', 'l2StandardModel', 'l3DeepModel'].forEach((k) => {
+      ['l0ControllerModel', 'l2StandardModel', 'l3DeepModel', 'boostModel'].forEach((k) => {
         const hasOv = Object.prototype.hasOwnProperty.call(ov, k);
         setModelField(`ws-ov-${k}`, hasOv ? ov[k] : '', {
-          inheritLabel: `继承全局 (${g[k] || '-'})`,
+          inheritLabel: `继承全局 (${formatModelDisplay(g[k] || '-')})`,
         });
         setOvTag($, k, hasOv);
       });
@@ -150,14 +170,14 @@ export function renderDiagnostics(ctx, payload) {
 
   if (summary) {
     $('diag-stats').textContent =
-      `近 ${summary.windowHours || 24}h: 共 ${summary.total || 0} 条 | ` +
-      `慢调用 ${summary.slowCount || 0} | 写保护拦截 ${summary.guardBlockedCount || 0} | ` +
-      `跳过唤醒 ${summary.wakeSkippedCount || 0}`;
+      `近 ${summary.windowHours || 24} 小时: 共 ${summary.total || 0} 条 | ` +
+      `耗时偏高 ${summary.slowCount || 0} | 拦截越权改台账 ${summary.guardBlockedCount || 0} | ` +
+      `免打扰暂缓 ${summary.wakeSkippedCount || 0}`;
   }
 
   const listEl = $('diag-events-list');
   if (events.length === 0) {
-    setHtmlIfChanged(listEl, '<p class="empty-inline">暂无匹配的飞行诊断事件。</p>');
+    setHtmlIfChanged(listEl, '<p class="empty-inline">暂无符合筛选条件的运行日志。</p>');
     return;
   }
   setHtmlIfChanged(
@@ -165,13 +185,17 @@ export function renderDiagnostics(ctx, payload) {
     events
       .map((ev) => {
         const row = formatFlightEventRow(ev);
+        const detailHtml = row.detailText
+          ? `<details class="diag-detail"><summary>查看详细参数 (${esc(row.eventCode)})</summary><pre>${esc(row.detailText)}</pre></details>`
+          : '';
         return `
           <div class="diag-row">
             <div class="diag-head">
               <span class="diag-title">${esc(row.timeLabel)} | ${esc(row.title)}</span>
-              <span class="badge ${row.levelClass}">${esc(row.level)}</span>
+              <span class="badge ${row.levelClass}">${esc(row.levelText || row.level)}</span>
             </div>
             ${row.message ? `<div class="diag-msg">${esc(row.message)}</div>` : ''}
+            ${detailHtml}
           </div>
         `;
       })
@@ -181,21 +205,65 @@ export function renderDiagnostics(ctx, payload) {
 
 export async function loadDiagnostics(ctx, { silent = false } = {}) {
   const { $, state, api, showToast } = ctx;
+  const reqWs = state.workspace || '';
+  const reqSig = state.snap?.stateSig || '';
+  const level = $('diag-level-filter')?.value || '';
+  const source = $('diag-source-filter')?.value || '';
+  const inFlightKey = `${reqWs}::${reqSig}::${level}::${source}`;
+  if (silent && state.diagInFlightKey === inFlightKey) {
+    return;
+  }
   const seq = ++state.diagSeq;
+  state.diagInFlightKey = inFlightKey;
+  if (!silent) {
+    state.lastDiagReport = null;
+    state.lastDiagReportWs = '';
+    state.lastDiagReportSig = '';
+    state.lastDiagReportAt = 0;
+  }
   try {
-    const level = $('diag-level-filter')?.value || '';
-    const qs = level ? `?limit=60&level=${encodeURIComponent(level)}` : '?limit=60';
-    const data = await api(`/api/diagnostics${qs}`);
-    if (seq !== state.diagSeq) return;
+    const sp = new URLSearchParams({ limit: '60' });
+    if (level) sp.set('level', level);
+    if (source) sp.set('source', source);
+    const reportSp = new URLSearchParams();
+    if (reqWs) reportSp.set('workspace', reqWs);
+    else reportSp.set('unbound', '1');
+    const [data, report] = await Promise.all([
+      api(`/api/diagnostics?${sp.toString()}`),
+      api(`/api/diagnostics/report?${reportSp.toString()}`).catch(() => null),
+    ]);
+    if (seq !== state.diagSeq || (state.workspace || '') !== reqWs) return;
     state.diagLoaded = true;
+    const sameSig = (state.snap?.stateSig || '') === reqSig;
+    if (sameSig && report?.ok && typeof report.markdown === 'string' && report.markdown.trim()) {
+      state.lastDiagReport = report;
+      state.lastDiagReportWs = reqWs;
+      state.lastDiagReportSig = reqSig;
+      state.lastDiagReportAt = Date.now();
+    } else {
+      state.lastDiagReport = null;
+      state.lastDiagReportWs = '';
+      state.lastDiagReportSig = '';
+      state.lastDiagReportAt = 0;
+    }
     renderDiagnostics(ctx, data);
   } catch (err) {
-    if (!silent && seq === state.diagSeq) showToast(err.message, true);
+    if (seq === state.diagSeq) {
+      state.lastDiagReport = null;
+      state.lastDiagReportWs = '';
+      state.lastDiagReportSig = '';
+      state.lastDiagReportAt = 0;
+      if (!silent) showToast(err.message, true);
+    }
+  } finally {
+    if (seq === state.diagSeq && state.diagInFlightKey === inFlightKey) {
+      state.diagInFlightKey = '';
+    }
   }
 }
 
 export function bindSettingsEvents(ctx) {
-  const { $, state, api, render, showToast, confirmInline, getModelField } = ctx;
+  const { $, state, api, render, showToast, confirmInline, copyText, getModelField } = ctx;
 
   $('plugin-settings-form').addEventListener('input', () => {
     state.settingsDirty.plugin = true;
@@ -242,10 +310,13 @@ export function bindSettingsEvents(ctx) {
           sentinelIntervalSec: Number($('ps-sentinelIntervalSec').value),
           focusCooldownSec: Number($('ps-focusCooldownSec').value),
           stuckThresholdMin: Number($('ps-stuckThresholdMin').value),
+          logVerbose: Boolean($('ps-logVerbose')?.checked),
         },
       });
       state.settingsDirty.plugin = false;
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
+      loadDiagnostics(ctx, { silent: true });
       showToast('已保存插件设置');
     } catch (err) {
       showToast(err.message, true);
@@ -260,7 +331,9 @@ export function bindSettingsEvents(ctx) {
           body: { workspace: state.workspace, action: 'reset' },
         });
         state.settingsDirty.plugin = false;
+        invalidateDiagnosticsCache(state);
         render(res.snapshot);
+        loadDiagnostics(ctx, { silent: true });
         showToast('已恢复插件默认设置');
       } catch (err) {
         showToast(err.message, true);
@@ -274,21 +347,122 @@ export function bindSettingsEvents(ctx) {
         method: 'POST',
         body: { workspace: state.workspace },
       });
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
-      showToast('已清理遥测与元数据缓存');
+      loadDiagnostics(ctx, { silent: true });
+      showToast('已清理运行缓存');
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
   $('diag-level-filter').addEventListener('change', () => loadDiagnostics(ctx));
+  $('diag-source-filter')?.addEventListener('change', () => loadDiagnostics(ctx));
   $('diag-refresh-btn').addEventListener('click', () => loadDiagnostics(ctx));
+  $('diag-copy-report-btn')?.addEventListener('click', async () => {
+    const curWs = state.workspace || '';
+    const curSig = state.snap?.stateSig || '';
+    const freshCached = getFreshDiagnosticReport(state, { workspace: curWs, stateSig: curSig });
+    if (freshCached?.markdown) {
+      // Keep execCommand('copy') synchronous on the click gesture stack for restricted WebViews.
+      const ok = await copyText(freshCached.markdown);
+      showToast(ok ? '已复制脱敏反馈诊断包，可直接粘贴反馈' : '复制失败', !ok);
+      loadDiagnostics(ctx, { silent: true });
+      return;
+    }
+    const reqSeq = state.diagSeq;
+    try {
+      const sp = new URLSearchParams();
+      if (curWs) sp.set('workspace', curWs);
+      else sp.set('unbound', '1');
+      const rep = await api(`/api/diagnostics/report?${sp.toString()}`);
+      if ((state.workspace || '') !== curWs) {
+        showToast('工作区已切换，请重新点击复制当前项目诊断包', true);
+        return;
+      }
+      const md =
+        rep?.ok && typeof rep.markdown === 'string' && rep.markdown.trim() ? rep.markdown : '';
+      if (!md) {
+        showToast('获取最新诊断包失败，请重试', true);
+        return;
+      }
+      const stillFresh = reqSeq === state.diagSeq && (state.snap?.stateSig || '') === curSig;
+      if (stillFresh) {
+        state.lastDiagReport = rep;
+        state.lastDiagReportWs = curWs;
+        state.lastDiagReportSig = curSig;
+        state.lastDiagReportAt = Date.now();
+      }
+      const ok = await copyText(md);
+      showToast(
+        ok
+          ? '已复制脱敏反馈诊断包，可直接粘贴反馈'
+          : stillFresh
+            ? '已拉取最新诊断包，因当前面板权限限制未能自动写入剪贴板，请再次点击立即复制'
+            : '诊断状态已更新，请再次点击获取并复制最新诊断包',
+        !ok
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $('diag-export-btn')?.addEventListener('click', async () => {
+    try {
+      const curWs = state.workspace || '';
+      const curSig = state.snap?.stateSig || '';
+      const reqSeq = state.diagSeq;
+      const sp = new URLSearchParams();
+      if (curWs) sp.set('workspace', curWs);
+      else sp.set('unbound', '1');
+      let rep = null;
+      try {
+        rep = await api(`/api/diagnostics/report?${sp.toString()}`);
+        if ((state.workspace || '') !== curWs) {
+          showToast('工作区已切换，请重新导出当前项目诊断日志', true);
+          return;
+        }
+        if (
+          reqSeq === state.diagSeq &&
+          (state.snap?.stateSig || '') === curSig &&
+          rep?.ok &&
+          typeof rep.markdown === 'string' &&
+          rep.markdown.trim()
+        ) {
+          state.lastDiagReport = rep;
+          state.lastDiagReportWs = curWs;
+          state.lastDiagReportSig = curSig;
+          state.lastDiagReportAt = Date.now();
+        }
+      } catch (fetchErr) {
+        const freshCached = getFreshDiagnosticReport(state, { workspace: curWs, stateSig: curSig });
+        if (freshCached) {
+          rep = freshCached;
+        } else {
+          throw fetchErr;
+        }
+      }
+      const blob = new Blob([JSON.stringify(rep, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `control-tower-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已导出脱敏诊断日志文件');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   $('diag-clear-btn').addEventListener('click', () => {
     confirmInline($('diag-clear-btn'), '确认清空?', async () => {
       try {
         const data = await api('/api/diagnostics/clear', { method: 'POST', body: {} });
+        invalidateDiagnosticsCache(state);
         renderDiagnostics(ctx, data);
-        showToast('已清空黑匣子诊断日志');
+        loadDiagnostics(ctx, { silent: true });
+        showToast('已清空运行诊断日志');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -310,6 +484,7 @@ export function bindSettingsEvents(ctx) {
           l1LightModel: getModelField('gs-l1LightModel'),
           l2StandardModel: getModelField('gs-l2StandardModel'),
           l3DeepModel: getModelField('gs-l3DeepModel'),
+          boostModel: getModelField('gs-boostModel'),
           l4IntegrationModel: getModelField('gs-l4IntegrationModel'),
           modelGuardPolicy: $('gs-modelGuardPolicy').value,
           customAllowedModels: customRaw,
@@ -323,6 +498,7 @@ export function bindSettingsEvents(ctx) {
         },
       });
       state.settingsDirty.global = false;
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
       showToast('已保存全局设置');
     } catch (err) {
@@ -338,6 +514,7 @@ export function bindSettingsEvents(ctx) {
           body: { workspace: state.workspace, action: 'reset' },
         });
         state.settingsDirty.global = false;
+        invalidateDiagnosticsCache(state);
         render(res.snapshot);
         showToast('已重置全局设置为内置默认');
       } catch (err) {
@@ -375,6 +552,7 @@ export function bindSettingsEvents(ctx) {
         },
       });
       state.globalDocDirty = false;
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
       showToast('已保存全局文档覆盖');
     } catch (err) {
@@ -395,6 +573,7 @@ export function bindSettingsEvents(ctx) {
           },
         });
         state.globalDocDirty = false;
+        invalidateDiagnosticsCache(state);
         render(res.snapshot);
         showToast('已清除全局文档覆盖');
       } catch (err) {
@@ -411,7 +590,7 @@ export function bindSettingsEvents(ctx) {
     e.preventDefault();
     if (!state.workspace) return;
     const overrides = {};
-    ['l0ControllerModel', 'l2StandardModel', 'l3DeepModel'].forEach((k) => {
+    ['l0ControllerModel', 'l2StandardModel', 'l3DeepModel', 'boostModel'].forEach((k) => {
       const v = getModelField(`ws-ov-${k}`);
       overrides[k] = v || null;
     });
@@ -436,6 +615,7 @@ export function bindSettingsEvents(ctx) {
         },
       });
       state.settingsDirty.workspace = false;
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
       showToast('已保存当前工作区设置');
     } catch (err) {
@@ -452,6 +632,7 @@ export function bindSettingsEvents(ctx) {
           body: { workspace: state.workspace, action: 'reset' },
         });
         state.settingsDirty.workspace = false;
+        invalidateDiagnosticsCache(state);
         render(res.snapshot);
         showToast('已重置当前工作区全部设置');
       } catch (err) {
@@ -490,6 +671,7 @@ export function bindSettingsEvents(ctx) {
         },
       });
       state.wsDocDirty = false;
+      invalidateDiagnosticsCache(state);
       render(res.snapshot);
       showToast('已保存工作区文档覆盖');
     } catch (err) {
@@ -511,6 +693,7 @@ export function bindSettingsEvents(ctx) {
           },
         });
         state.wsDocDirty = false;
+        invalidateDiagnosticsCache(state);
         render(res.snapshot);
         showToast('已清除工作区文档覆盖');
       } catch (err) {

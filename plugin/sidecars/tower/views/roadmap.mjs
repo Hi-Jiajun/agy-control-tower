@@ -2,6 +2,7 @@ import {
   escHtml as esc,
   formatCollabLabel,
   formatIsolationLabel,
+  formatModelDisplay,
   formatRoadmapStatusBadge,
 } from '../ui-logic.mjs';
 
@@ -12,7 +13,7 @@ export function renderRoadmap(ctx, snap) {
   $('rm-body').classList.toggle('hidden', !rm.exists);
   if (!rm.exists) return;
 
-  $('rm-storage-badge').textContent = rm.isManaged ? '@plugin_data 托管' : '.agents/ 工作区';
+  $('rm-storage-badge').textContent = rm.isManaged ? '插件目录托管' : '保存在项目目录';
   if (!state.rmL1Dirty && document.activeElement !== $('rm-l1-editor')) {
     $('rm-l1-editor').value = rm.l1Content || '';
     state.rmL1BaseHash = rm.l1Hash || '';
@@ -40,7 +41,7 @@ export function renderRoadmap(ctx, snap) {
               <span class="badge ${pct === 100 ? 'badge-ok' : 'badge-muted'}">${esc(m.done)}/${esc(m.total)} (${esc(pct)}%)</span>
             </div>
             <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-            <div class="item-meta">DoD: ${esc(m.dod)} | 就绪 ${esc(m.ready)} / 进行中 ${esc(m.active)} / 阻塞 ${esc(m.blocked)}</div>
+            <div class="item-meta">完成标准: ${esc(m.dod || '-')} | 就绪 ${esc(m.ready)} / 进行中 ${esc(m.active)} / 等待前置 ${esc(m.blocked)}</div>
           </div>
         `;
         })
@@ -55,7 +56,7 @@ export function renderRoadmap(ctx, snap) {
   }
   if (overlaps.length > 0) {
     bannerAlerts.push(
-      `所有权冲突预警 (${overlaps.length} 组): ${overlaps
+      `目录冲突提醒 (${overlaps.length} 组): ${overlaps
         .map((o) => `${o.nodeA}/${o.nodeB} [${o.paths.join(', ')}]`)
         .join('；')}`
     );
@@ -67,11 +68,11 @@ export function renderRoadmap(ctx, snap) {
 
   $('rm-nodes-badge').textContent =
     snap.roadmap.l2Exists === false && graph.counts.total === 0
-      ? '仅 L1 北极星 (待建分支)'
+      ? '仅总目标 (待拆子任务)'
       : `${graph.counts.done}/${graph.counts.total} | 就绪 ${graph.counts.ready}`;
   const nodesBox = $('rm-nodes-list');
   if (graph.nodes.length === 0) {
-    setHtmlIfChanged(nodesBox, '<p class="empty-inline">暂无分支工作包，点击右上角「+ 新增分支」开始渐进式细化。</p>');
+    setHtmlIfChanged(nodesBox, '<p class="empty-inline">暂无子任务，点击右上角「+ 新增子任务」开始拆分。</p>');
     return;
   }
   const nodesHtml = graph.nodes
@@ -92,7 +93,7 @@ export function renderRoadmap(ctx, snap) {
       const handoffBlock = hf.exists
         ? `
           <details class="handoff-details">
-            <summary>接力契约已落盘: ${esc(hf.relPath)} (${esc(hf.bytes)}B)</summary>
+            <summary>交接单已生成: ${esc(hf.relPath)} (${esc(hf.bytes)}B)</summary>
             <pre class="handoff-preview">${esc(hf.preview)}</pre>
           </details>
         `
@@ -104,15 +105,17 @@ export function renderRoadmap(ctx, snap) {
             <span class="badge ${st.badgeClass}">${esc(st.text)}</span>
           </div>
           <div class="item-meta">${esc(n.milestoneId)} / ${esc(n.epic)} | ${esc(formatIsolationLabel(n.isolation))} | ${esc(formatCollabLabel(n.collaboration))}</div>
-          <div class="item-meta">所有权: ${esc(ownLine)} | ${esc(depsLine)}</div>
-          <div class="item-meta">验收: ${esc(n.acceptance || '-')} | 模型: ${esc(n.recommendedModel || '-')}</div>
+          <div class="item-meta">负责目录: ${esc(ownLine)} | ${esc(depsLine)}</div>
+          <div class="item-meta">验收: ${esc(n.acceptance || '-')} | 模型: ${esc(formatModelDisplay(n.recommendedModel))}</div>
           ${handoffBlock}
           <div class="actions">
-            ${!isDone ? `<button type="button" class="btn btn-primary btn-sm rm-dispatch-hidden-btn" data-id="${esc(n.id)}" ${isBlocked ? 'disabled title="前置依赖未完成，暂不可直接派单"' : ''}>交总控隐藏面派单</button>` : ''}
-            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-fill-dispatch-btn" data-id="${esc(n.id)}">填入白名单直派</button>` : ''}
-            <button type="button" class="btn btn-ghost btn-sm rm-copy-contract-btn" data-id="${esc(n.id)}">复制契约词</button>
-            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-mark-done-btn" data-id="${esc(n.id)}">标记完成</button>` : ''}
-            ${n.linkedConvId ? `<button type="button" class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(n.linkedConvId)}">跳转会话</button>` : ''}
+            ${!isDone ? `<button type="button" class="btn btn-primary btn-sm rm-dispatch-hidden-btn" data-id="${esc(n.id)}" ${isBlocked ? 'disabled title="前置依赖尚未完成，暂不可直接启动"' : ''}>交总控后台执行</button>` : ''}
+            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-dispatch-boost-btn" data-id="${esc(n.id)}" ${isBlocked ? 'disabled title="前置依赖尚未完成，暂不可直接攻坚"' : 'title="默认投递 [CT_BOOST_DISPATCH] 给现役总控无人值守执行；无总控时自动预建空白窗口"'}>/boost 深度攻坚</button>` : ''}
+            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-draft-boost-btn" data-id="${esc(n.id)}" ${isBlocked ? 'disabled title="前置依赖尚未完成，暂不可直接攻坚"' : 'title="调用官方 CreateConversation 预建空白窗口并复制纯净正文，打开后输入 / 手选 boost 芯片"'}>空白 /boost 窗</button>` : ''}
+            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-fill-dispatch-btn" data-id="${esc(n.id)}">新建独立窗口</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm rm-copy-contract-btn" data-id="${esc(n.id)}">复制任务说明</button>
+            ${!isDone ? `<button type="button" class="btn btn-ghost btn-sm rm-mark-done-btn" data-id="${esc(n.id)}">标为完成</button>` : ''}
+            ${n.linkedConvId ? `<button type="button" class="btn btn-ghost btn-sm jump-conv-btn" data-id="${esc(n.linkedConvId)}">打开会话</button>` : ''}
             <button type="button" class="btn btn-ghost btn-sm rm-edit-node-btn" data-id="${esc(n.id)}">编辑</button>
             <button type="button" class="btn btn-danger btn-sm rm-del-node-btn" data-id="${esc(n.id)}">删除</button>
           </div>
@@ -134,7 +137,7 @@ export function bindRoadmapEvents(ctx) {
         body: { workspace: state.workspace, storageMode: 'workspace' },
       });
       render(res.snapshot);
-      showToast('已初始化工作区三层路线图 (.agents/)');
+      showToast('已在项目目录创建路线图');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -148,7 +151,7 @@ export function bindRoadmapEvents(ctx) {
         body: { workspace: state.workspace, storageMode: 'plugin_data' },
       });
       render(res.snapshot);
-      showToast('已初始化零侵入托管路线图 (@plugin_data/)');
+      showToast('已创建插件独立托管路线图');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -197,7 +200,7 @@ export function bindRoadmapEvents(ctx) {
         state.rmL1BaseHash = res.snapshot?.roadmap?.l1Hash || '';
         render(res.snapshot);
       }
-      showToast('已保存 L1 战略北极星 ROADMAP.md');
+      showToast('已保存项目总目标文档');
     } catch (err) {
       showToast(err.message, true);
     }

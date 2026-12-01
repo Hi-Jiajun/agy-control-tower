@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttp2Server } from 'node:http2';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ import { appendFlightEvent } from '../plugin/lib/logger.mjs';
 import { upsertInboxItem } from '../plugin/lib/inbox.mjs';
 import { resolveCommandExecutable } from '../plugin/lib/paths.mjs';
 import { ControlTowerServer } from '../plugin/sidecars/tower/main.mjs';
+import { clearBoostDiscoveryCache } from '../plugin/sidecars/tower/routes/boost.mjs';
 import { makeConvId, makeSandbox, makeTranscriptPath } from '../tests/helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -290,9 +292,15 @@ export async function runUiSmoke({ requireBrowser = false, screenshotDir = '' } 
     AGY_CONTROL_TOWER_DATA_DIR: process.env.AGY_CONTROL_TOWER_DATA_DIR,
     AGY_CONFIG_DIR: process.env.AGY_CONFIG_DIR,
     ANTIGRAVITY_AGENTAPI_EXE: process.env.ANTIGRAVITY_AGENTAPI_EXE,
+    ANTIGRAVITY_LS_ADDRESS: process.env.ANTIGRAVITY_LS_ADDRESS,
+    ANTIGRAVITY_CSRF_TOKEN: process.env.ANTIGRAVITY_CSRF_TOKEN,
+    ANTIGRAVITY_PROJECT_ID: process.env.ANTIGRAVITY_PROJECT_ID,
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
   };
 
   let serverInstance = null;
+  let noApiServer = null;
   let chromeProc = null;
   let cdp = null;
 
@@ -450,6 +458,9 @@ if (args.includes('get-conversation-metadata')) {
     process.env.AGY_CONTROL_TOWER_DATA_DIR = dataDir;
     process.env.AGY_CONFIG_DIR = cfgDir;
     process.env.ANTIGRAVITY_AGENTAPI_EXE = mockAgentApi;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+    delete process.env.ANTIGRAVITY_PROJECT_ID;
 
     const token = 'ct-smoke-token';
     serverInstance = new ControlTowerServer({ port: 0, token });
@@ -501,10 +512,11 @@ if (args.includes('get-conversation-metadata')) {
     };
 
     const trustedClick = async (selector) => {
-      const pt = await cdp.evaluate(`(() => {
+      const pt = await cdp.evaluate(`(async () => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return null;
         el.scrollIntoView({ block: 'center', inline: 'center' });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const r = el.getBoundingClientRect();
         return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
       })()`);
@@ -581,19 +593,33 @@ if (args.includes('get-conversation-metadata')) {
 
     const checks = [];
 
-    // 0) Verify zero <datalist> and all 13 grouped <select class="model-select"> pickers work natively
+    // 0) Verify zero <datalist>, all 13 grouped <select class="model-select"> pickers, and 12 paired <select class="thinking-select">
     const pickerBootMeta = await cdp.evaluate(`(() => {
       const datalists = document.querySelectorAll('datalist').length;
       const listInputs = document.querySelectorAll('[list]').length;
       const selects = [...document.querySelectorAll('select.model-select')];
-      const allPopulated = selects.every((s) => s.options.length >= 7 && s.querySelectorAll('optgroup').length >= 2);
-      return { datalists, listInputs, selectCount: selects.length, allPopulated };
+      const thinkingSelects = [...document.querySelectorAll('select.thinking-select')];
+      const allPopulated = selects.every((s) => s.options.length >= 5 && s.querySelectorAll('optgroup').length >= 2);
+      const stdOptsClean = [
+        ...document.getElementById('df-model').options,
+        ...document.getElementById('gs-l0ControllerModel-thinking').options,
+        ...document.getElementById('df-model-orch-planner-thinking').options,
+      ]
+        .filter((o) => o.value && o.value !== '__custom__')
+        .every((o) => !/[()[\]（）【】]/.test(o.textContent));
+      const noGlobalDefaultThinking = document.getElementById('gs-defaultThinkingLevel') === null;
+      const orchBoxes = document.querySelectorAll('.orch-subbox').length;
+      return { datalists, listInputs, selectCount: selects.length, thinkingCount: thinkingSelects.length, orchBoxes, allPopulated, stdOptsClean, noGlobalDefaultThinking };
     })()`);
     assert.equal(pickerBootMeta.datalists, 0, 'Zero broken <datalist> elements may remain');
     assert.equal(pickerBootMeta.listInputs, 0, 'Zero [list] attributes may remain');
-    assert.equal(pickerBootMeta.selectCount, 13, 'All 13 model fields must use native grouped <select>');
+    assert.equal(pickerBootMeta.selectCount, 15, 'All 15 model fields must use native grouped <select>');
+    assert.equal(pickerBootMeta.thinkingCount, 14, 'Every non-route model picker must pair an independent thinking <select>');
+    assert.equal(pickerBootMeta.orchBoxes, 14, 'Every non-route model picker must pair an Orchestrator dual-stage subbox');
     assert.equal(pickerBootMeta.allPopulated, true, 'Every model <select> must populate full optgroups on boot');
-    checks.push('all-13-grouped-model-selects');
+    assert.equal(pickerBootMeta.stdOptsClean, true, 'Model & thinking <select> options must have zero parenthetical clutter');
+    assert.equal(pickerBootMeta.noGlobalDefaultThinking, true, 'Global single defaultThinkingLevel select must be removed');
+    checks.push('all-13-grouped-model-selects-with-8tier-thinking-and-orch-subboxes');
 
     // 0) Verify classic non-module boot guard, preload inline style immunity, and compact 2-row topbar geometry
     const bootMeta = await cdp.evaluate(`({
@@ -681,7 +707,7 @@ if (args.includes('get-conversation-metadata')) {
       document.querySelector('.tab[data-tab="overview"]')?.click();
       return { selOpt, needsInit, managedVal, stdVal, hintShown };
     })()`);
-    assert.equal(onboardingMeta.selOpt, 'alpha-app  (projects)', 'Workspace select should format short label');
+    assert.equal(onboardingMeta.selOpt, 'alpha-app', 'Workspace select should format pure folder label');
     assert.deepEqual(onboardingMeta.needsInit, ['sessions', 'queue', 'raw'], 'Uninitialized tabs should carry .needs-init');
     assert.equal(onboardingMeta.managedVal, '@plugin_data/SESSION-REGISTRY.md', 'Managed mode card should sync select');
     assert.equal(onboardingMeta.stdVal, '.agents/SESSION-REGISTRY.md', 'Standard mode card should sync select');
@@ -718,7 +744,7 @@ if (args.includes('get-conversation-metadata')) {
 
     // 0a) Verify SSE real-time stream connects and Overview quiet restraint holds when IDLE & unread===0
     await waitForCondition(
-      async () => (await cdp.evaluate(`document.getElementById('poll-toggle-btn')?.textContent?.trim()`)) === 'SSE 实时',
+      async () => (await cdp.evaluate(`document.getElementById('poll-toggle-btn')?.textContent?.trim()`)) === '实时同步',
       { label: 'SSE live stream connected' }
     );
     const overviewRestraint = await cdp.evaluate(`(() => {
@@ -757,32 +783,53 @@ if (args.includes('get-conversation-metadata')) {
     );
     await trustedClick('#ctrl-learn-btn');
     await waitForCondition(
-      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('已向现役总控发送 /learn')`)),
-      { label: 'controller /learn RPC button' }
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('结构化经验复盘指令')`)),
+      { label: 'controller self-contained [CT_LEARN_REQUEST] RPC button' }
     );
+    const learnCallsRaw = readFileSync(mockCallsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const lastLearnArgs = learnCallsRaw[learnCallsRaw.length - 1] || [];
+    const lastLearnMsg = String(lastLearnArgs[lastLearnArgs.length - 1] || '');
+    assert.ok(lastLearnMsg.startsWith('[CT_LEARN_REQUEST]'), 'ctrl-learn-btn must send self-contained [CT_LEARN_REQUEST]');
+    assert.equal(lastLearnMsg.startsWith('/learn'), false, 'ctrl-learn-btn must NOT send plain-text /learn prefix');
     await cdp.evaluate(`(() => {
       document.getElementById('edit-ctrl-btn')?.click();
       const sel = document.getElementById('cf-defaultModel');
-      sel.value = 'Orchestrator (Neon Extra High)';
+      sel.value = 'Orchestrator';
       sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const pMod = document.getElementById('cf-defaultModel-orch-planner');
+      pMod.value = 'Gemini 4 Carbon';
+      pMod.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('cf-defaultModel-orch-planner-thinking').value = 'high';
+      const eMod = document.getElementById('cf-defaultModel-orch-executor');
+      eMod.value = 'Gemini 4 Hydrogen';
+      eMod.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('cf-defaultModel-orch-executor-thinking').value = 'low';
       document.getElementById('cf-appendHistory').checked = true;
       document.getElementById('cf-summary').value = 'UI 冒烟模型切换校验';
       document.getElementById('ctrl-form')?.requestSubmit();
     })()`);
     await waitForCondition(
-      async () => Boolean(await cdp.evaluate(`document.getElementById('ctrl-view')?.textContent?.includes('Orchestrator (Neon Extra High)')`)),
-      { label: 'controller model select update' }
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `document.getElementById('ctrl-view')?.textContent?.includes('规划 Carbon / 高思考 High -> 执行 Hydrogen / 低思考 Low')`
+          )
+        ),
+      { label: 'controller Orchestrator dual-stage Planner + Executor thinking update' }
     );
     // Restore controller default model to Gemini 4 Neon (XHigh)
     await cdp.evaluate(`(() => {
       document.getElementById('edit-ctrl-btn')?.click();
       const sel = document.getElementById('cf-defaultModel');
-      sel.value = 'Gemini 4 Neon (XHigh)';
+      sel.value = 'Gemini 4 Neon';
       sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const thSel = document.getElementById('cf-defaultModel-thinking');
+      thSel.value = 'xhigh';
+      thSel.dispatchEvent(new Event('change', { bubbles: true }));
       document.getElementById('ctrl-form')?.requestSubmit();
     })()`);
     await waitForCondition(
-      async () => Boolean(await cdp.evaluate(`document.getElementById('ctrl-view')?.textContent?.includes('Gemini 4 Neon (XHigh)')`)),
+      async () => Boolean(await cdp.evaluate(`document.getElementById('ctrl-view')?.textContent?.includes('Gemini 4 Neon / 超高 Extra High')`)),
       { label: 'controller model select restore' }
     );
 
@@ -814,7 +861,7 @@ if (args.includes('get-conversation-metadata')) {
     );
     await cdp.evaluate(`document.getElementById('sentinel-sweep-btn')?.click()`);
     await waitForCondition(
-      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('哨兵巡检完成')`)),
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('检查完成')`)),
       { label: 'manual sentinel sweep button' }
     );
     checks.push('overview-ctrl-model-lease-copy-learn-sweep');
@@ -963,12 +1010,140 @@ if (args.includes('get-conversation-metadata')) {
     );
     checks.push('roadmap-fill-dispatch');
 
-    // 1c) Swarm cleanup RPC, manual session custom model, direct dispatch RPC, and inline archive
-    await cdp.evaluate(`(() => {
+    // 1c) Swarm cleanup RPC, manual session custom model, direct dispatch RPC (verifying Carbon auto-clamps thinking to high), and inline archive
+    const carbonClampMeta = await cdp.evaluate(`(() => {
       const sel = document.getElementById('df-model');
-      sel.value = 'Orchestrator (Carbon)';
+      sel.value = 'Gemini 4 Carbon';
       sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const thSel = document.getElementById('df-model-thinking');
+      const vals = [...thSel.options].map((o) => o.value);
+      const clampedVal = thSel.value;
       document.getElementById('df-slash').value = '/plan';
+      document.getElementById('df-topic').value = 'W1 直派全链路测试';
+      document.getElementById('df-prompt').value = '验证直派模型选择与入账';
+      return { vals, clampedVal };
+    })()`);
+    assert.deepEqual(carbonClampMeta.vals, ['high', 'medium', 'low'], 'Gemini 4 Carbon thinking options must strictly offer high/medium/low');
+    assert.equal(carbonClampMeta.clampedVal, 'high', 'Switching to Gemini 4 Carbon must auto-clamp thinking level to high');
+
+    // Verify /boost quick mode pill switches slashPrefix, reveals dual-mode selector & honest banner, and defaults to boostModel (Neon XHigh)
+    const boostUiMeta = await cdp.evaluate(`(() => {
+      delete document.getElementById('df-model').dataset.userEdited;
+      document.querySelector('#df-mode-pills .mode-pill[data-slash="/boost"]')?.click();
+      return {
+        slashVal: document.getElementById('df-slash')?.value || '',
+        modeWrapVisible: !document.getElementById('df-slash-mode-wrap')?.classList.contains('hidden'),
+        dispatchMode: document.getElementById('df-dispatch-mode')?.value || '',
+        bannerVisible: !document.getElementById('df-boost-banner')?.classList.contains('hidden'),
+        modelVal: document.getElementById('df-model')?.value || '',
+        radarVisible: Boolean(document.getElementById('boost-radar-card')),
+      };
+    })()`);
+    assert.equal(boostUiMeta.slashVal, '/boost', 'Clicking /boost mode pill must sync df-slash to /boost');
+    assert.equal(boostUiMeta.modeWrapVisible, true, 'Dual-mode channel selector must appear for slash commands');
+    assert.equal(boostUiMeta.dispatchMode, 'controller_boost', 'With active controller + agentapi, /boost should default to controller_boost');
+    assert.equal(boostUiMeta.bannerVisible, true, 'Boost info banner must become visible in /boost mode');
+    assert.equal(boostUiMeta.modelVal, 'Gemini 4 Neon', 'Boost mode should default to configured boostModel (Gemini 4 Neon)');
+    assert.equal(boostUiMeta.radarVisible, true, 'Boost radar discovery card should be mounted in sessions tab');
+
+    // Exercise controller_boost dispatch -> sends [CT_BOOST_DISPATCH] with Model="inherit" to active controller
+    const callsBeforeCtrlBoost = readFileSync(mockCallsFile, 'utf8').trim().split('\n').filter(Boolean).length;
+    await cdp.evaluate(`(() => {
+      document.getElementById('df-topic').value = '总控内真Boost攻坚';
+      document.getElementById('df-prompt').value = '/boost 核实多路并发竞态';
+      document.getElementById('dispatch-form')?.requestSubmit();
+    })()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('[CT_BOOST_DISPATCH]')`)),
+      { label: 'controller_boost dispatch sends [CT_BOOST_DISPATCH] to controller' }
+    );
+    const ctrlBoostLines = readFileSync(mockCallsFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .slice(callsBeforeCtrlBoost)
+      .map((l) => JSON.parse(l));
+    const cbSendCall = ctrlBoostLines.find((args) => Array.isArray(args) && args.includes('send-message'));
+    assert.ok(cbSendCall, 'controller_boost must invoke agentapi send-message');
+    const cbMsg = String(cbSendCall[cbSendCall.length - 1] || '');
+    assert.ok(cbMsg.startsWith('[CT_BOOST_DISPATCH]') && cbMsg.includes('Model="inherit"'), 'controller_boost message must contain [CT_BOOST_DISPATCH] and Model="inherit"');
+    assert.equal(cbMsg.includes('\n/boost '), false, 'controller_boost message must strip pseudo /boost prefix from prompt body');
+
+    // Exercise draft_window graceful copy-only modal when LS is absent -> clean prefix-free prompt & zero overflow
+    await cdp.evaluate(`(() => {
+      window.__smokeDraftCopied = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (txt) => { window.__smokeDraftCopied.push(String(txt || '')); } },
+        configurable: true,
+      });
+      document.querySelector('#df-mode-pills .mode-pill[data-slash="/boost"]')?.click();
+      const modeSel = document.getElementById('df-dispatch-mode');
+      modeSel.value = 'draft_window';
+      modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('df-topic').value = '空白窗降级验证';
+      document.getElementById('df-prompt').value = '/boost 请独立复核结论';
+      document.getElementById('dispatch-form')?.requestSubmit();
+    })()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`!document.getElementById('slash-draft-modal')?.classList.contains('hidden')`)),
+      { label: 'draft_window reveals non-blocking guidance modal' }
+    );
+    const modalMeta = await cdp.evaluate(`(() => ({
+      prompt: document.getElementById('sdm-prompt')?.value || '',
+      msg: document.getElementById('sdm-message')?.textContent || '',
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+      modalZ: Number(getComputedStyle(document.getElementById('slash-draft-modal')).zIndex || 0),
+      toastZ: Number(getComputedStyle(document.getElementById('toast')).zIndex || 0),
+    }))()`);
+    assert.equal(/^\/boost(?=$|\s)/i.test(modalMeta.prompt.trim()), false, 'draft_window modal prompt must omit pseudo /boost prefix');
+    assert.ok(modalMeta.msg.includes('手选') || modalMeta.msg.includes('点选'), 'draft_window modal must instruct user to pick / chip');
+    assert.equal(modalMeta.overflow, false, 'draft_window modal must not overflow 390px viewport');
+    assert.ok(modalMeta.toastZ > modalMeta.modalZ, `toast z-index (${modalMeta.toastZ}) must exceed modal backdrop z-index (${modalMeta.modalZ})`);
+    await cdp.evaluate(`document.getElementById('sdm-done-btn')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`document.getElementById('slash-draft-modal')?.classList.contains('hidden')`)),
+      { label: 'draft_window modal closes cleanly' }
+    );
+
+    // Seed truncated real Boost + unactivated plain-text /boost in brain and verify dual-state badges in Boost radar
+    const smokeTruncBoostId = makeConvId('b', '7', '4', '9', '1');
+    const smokePlainBoostId = makeConvId('b', '8', '4', '9', '2');
+    const smokeTruncTp = makeTranscriptPath(appData, smokeTruncBoostId);
+    writeFileSync(
+      smokeTruncTp,
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/boost 真实截断攻坚 <truncated 8870 bytes> 末尾\n</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    writeFileSync(
+      join(dirname(smokeTruncTp), 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/boost 真实截断攻坚\n/boost is a [Slash Command]\n末尾\n</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    writeFileSync(
+      makeTranscriptPath(appData, smokePlainBoostId),
+      `${JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/boost 纯文本未激活测试\n</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    await cdp.evaluate(`document.getElementById('boost-discover-btn')?.click()`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(`(() => {
+            const box = document.getElementById('boost-radar-list');
+            const t = box?.textContent || '';
+            return t.includes('BOOST 已激活') && t.includes('未激活(纯文本)');
+          })()`)
+        ),
+      { label: 'boost radar renders both BOOST 已激活 and 未激活(纯文本) dual-state badges' }
+    );
+    checks.push('dual-mode-boost-and-dual-state-radar');
+
+    // Switch back to normal (no-slash) Carbon dispatch for the standard agentapi new-conversation check below
+    await cdp.evaluate(`(() => {
+      document.querySelector('#df-mode-pills .mode-pill[data-slash=""]')?.click();
+      const sel = document.getElementById('df-model');
+      sel.value = 'Gemini 4 Carbon';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
       document.getElementById('df-topic').value = 'W1 直派全链路测试';
       document.getElementById('df-prompt').value = '验证直派模型选择与入账';
       document.getElementById('dispatch-form')?.requestSubmit();
@@ -1041,7 +1216,7 @@ if (args.includes('get-conversation-metadata')) {
       async () =>
         Boolean(
           await cdp.evaluate(
-            `document.getElementById('toast')?.textContent?.includes('契约投递总控按隐藏面派单') && document.querySelectorAll('#rm-nodes-list .item-box[data-node-status="active"]').length === 1`
+            `document.getElementById('toast')?.textContent?.includes('发给总控后台执行') && document.querySelectorAll('#rm-nodes-list .item-box[data-node-status="active"]').length === 1`
           )
         ),
       { label: 'roadmap hidden dispatch marks W1 active' }
@@ -1071,7 +1246,7 @@ if (args.includes('get-conversation-metadata')) {
       document.getElementById('qf-id').value = 'T2';
       document.getElementById('qf-summary').value = '队列模型路线下拉保存验证';
       const rSel = document.getElementById('qf-route');
-      rSel.value = 'L3 Orchestrator (Carbon)';
+      rSel.value = '疑难攻坚';
       rSel.dispatchEvent(new Event('change', { bubbles: true }));
       document.getElementById('queue-form')?.requestSubmit();
       return { initiallyHidden, opened };
@@ -1087,7 +1262,7 @@ if (args.includes('get-conversation-metadata')) {
       document.getElementById('qf-reset-btn')?.click();
       return v;
     })()`);
-    assert.equal(qEditSelected, 'L3 Orchestrator (Carbon)', 'Editing T2 must select L3 Orchestrator (Carbon) in qf-route');
+    assert.equal(qEditSelected, '疑难攻坚', 'Editing T2 must select 疑难攻坚 in qf-route');
 
     await cdp.evaluate(`document.querySelector('.tab[data-tab="raw"]')?.click()`);
     await saveShot('06-queue-and-raw-dark.png');
@@ -1157,7 +1332,200 @@ if (args.includes('get-conversation-metadata')) {
         ),
       { label: 'diagnostics warn_or_error filter' }
     );
-    checks.push('diagnostics-filter');
+    await cdp.evaluate(`(() => {
+      const origExec = document.execCommand.bind(document);
+      window.__ctCopiedTexts = [];
+      document.execCommand = (cmd, ...rest) => {
+        if (String(cmd || '').toLowerCase() === 'copy') {
+          const active = document.activeElement;
+          window.__ctCopiedTexts.push(active && typeof active.value === 'string' ? active.value : '');
+        }
+        return origExec(cmd, ...rest);
+      };
+    })()`);
+    await trustedClick('#diag-copy-report-btn');
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('已复制脱敏反馈诊断包')`)),
+      { label: '1-click sanitized diagnostic feedback report copy' }
+    );
+    const firstDiagCopy = await cdp.evaluate(`window.__ctCopiedTexts[window.__ctCopiedTexts.length - 1] || ''`);
+    assert.ok(firstDiagCopy.includes('Control Tower 诊断反馈包'), 'Initial sync copy must include diagnostic report');
+
+    // Switch tab away, emit a fresh flight event, switch back to settings, and verify sync copy gets fresh snapshot (not stale cache)
+    await cdp.evaluate(`document.querySelector('.tab[data-tab="overview"]')?.click()`);
+    await new Promise((r) => setTimeout(r, 60));
+    appendFlightEvent(dataDir, {
+      level: 'warn',
+      source: 'hook',
+      event: 'write_guard_triggered',
+      ok: false,
+      conv: workerId,
+      message: 'Smoke fresh event after tab switch',
+    });
+    await cdp.evaluate(`document.querySelector('.tab[data-tab="settings"]')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`(document.getElementById('diag-events-list')?.textContent || '').includes('Smoke fresh event after tab switch')`)),
+      { label: 'fresh flight event loaded after returning to settings tab' }
+    );
+    const copyCountBefore = Number(await cdp.evaluate(`window.__ctCopiedTexts.length`));
+    await trustedClick('#diag-copy-report-btn');
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopiedTexts.length`)) > copyCountBefore,
+      { label: 'fresh diagnostic report copied synchronously after tab switch' }
+    );
+    const secondDiagCopy = await cdp.evaluate(`window.__ctCopiedTexts[window.__ctCopiedTexts.length - 1] || ''`);
+    assert.ok(
+      secondDiagCopy.includes('Smoke fresh event after tab switch'),
+      'Copied diagnostic report must contain fresh event after tab switch instead of stale cache'
+    );
+
+    // Stay on settings tab, append a live flight event (simulating external hook), verify SSE diagnostics_changed
+    // refreshes the list & re-warms report cache so synchronous 1-click copy gets the new event without leaving the tab!
+    appendFlightEvent(dataDir, {
+      level: 'warn',
+      source: 'hook',
+      event: 'write_guard_triggered',
+      ok: false,
+      conv: workerId,
+      message: 'Smoke live event while staying on settings',
+    });
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `(document.getElementById('diag-events-list')?.textContent || '').includes('Smoke live event while staying on settings')`
+          )
+        ),
+      { label: 'SSE diagnostics_changed live-refreshes events list while staying on settings tab' }
+    );
+    const copyCountBeforeLive = Number(await cdp.evaluate(`window.__ctCopiedTexts.length`));
+    await trustedClick('#diag-copy-report-btn');
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopiedTexts.length`)) > copyCountBeforeLive,
+      { label: 'fresh diagnostic report copied synchronously after live SSE event on settings tab' }
+    );
+    const liveDiagCopy = await cdp.evaluate(`window.__ctCopiedTexts[window.__ctCopiedTexts.length - 1] || ''`);
+    assert.ok(
+      liveDiagCopy.includes('Smoke live event while staying on settings'),
+      'Synchronous copy while staying on settings tab must include live SSE flight event instead of stale cache'
+    );
+
+    // Cold-cache + restricted WebView (async clipboard denied): 1st click fetches & caches fresh report with retry toast;
+    // 2nd click executes execCommand('copy') synchronously on gesture stack and succeeds.
+    await cdp.evaluate(`(() => {
+      window.__ctOrigFetchDiag = window.fetch.bind(window);
+      window.__ctBlockPrewarm = true;
+      window.__ctPrewarmBlocked = false;
+      window.fetch = (input, init) => {
+        const u = typeof input === 'string' ? input : input?.url || '';
+        if (window.__ctBlockPrewarm && u.includes('/api/diagnostics/report')) {
+          window.__ctPrewarmBlocked = true;
+          return Promise.resolve(new Response(JSON.stringify({ ok: false }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }));
+        }
+        return window.__ctOrigFetchDiag(input, init);
+      };
+      document.getElementById('diag-refresh-btn')?.click();
+    })()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`window.__ctPrewarmBlocked === true`)),
+      { label: 'simulated prewarm failure clears cached diagnostic report' }
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    appendFlightEvent(dataDir, {
+      level: 'warn',
+      source: 'hook',
+      event: 'write_guard_triggered',
+      ok: false,
+      conv: workerId,
+      message: 'Smoke restricted webview second click event',
+    });
+    // Wait past SSE debounce while prewarm is still blocked so events list updates without warming cache
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `(document.getElementById('diag-events-list')?.textContent || '').includes('Smoke restricted webview second click event')`
+          )
+        ),
+      { label: 'cold-cache event rendered while prewarm blocked' }
+    );
+    await cdp.evaluate(`(() => {
+      window.__ctBlockPrewarm = false;
+      window.__ctInSyncCopyClick = false;
+      window.__ctStrictCopies = [];
+      window.__ctSyncCap = (ev) => {
+        if (ev.target?.closest?.('#diag-copy-report-btn')) {
+          window.__ctInSyncCopyClick = true;
+          setTimeout(() => { window.__ctInSyncCopyClick = false; }, 0);
+        }
+      };
+      document.addEventListener('click', window.__ctSyncCap, true);
+      window.__ctPrevExecDiag = document.execCommand;
+      document.execCommand = (cmd) => {
+        if (String(cmd || '').toLowerCase() === 'copy') {
+          if (!window.__ctInSyncCopyClick) return false;
+          const active = document.activeElement;
+          window.__ctStrictCopies.push(active && typeof active.value === 'string' ? active.value : '');
+          return true;
+        }
+        return false;
+      };
+      window.__ctOrigClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async () => { throw new DOMException('NotAllowed', 'NotAllowedError'); } },
+        configurable: true,
+      });
+    })()`);
+    await trustedClick('#diag-copy-report-btn');
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `document.getElementById('toast')?.textContent?.includes('请再次点击立即复制')`
+          )
+        ),
+      { label: 'restricted webview 1st cold-cache click warms cache and prompts second click' }
+    );
+    assert.equal(await cdp.evaluate(`window.__ctStrictCopies.length`), 0, 'Async 1st click must fail restricted sync copy');
+    await trustedClick('#diag-copy-report-btn');
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctStrictCopies.length`)) === 1,
+      {
+        label: 'restricted webview 2nd click copies fresh report synchronously',
+        getDebugInfo: async () =>
+          JSON.stringify(
+            await cdp.evaluate(`(() => {
+              const btn = document.getElementById('diag-copy-report-btn');
+              const r = btn?.getBoundingClientRect();
+              const topEl = r ? document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)) : null;
+              return {
+                toast: document.getElementById('toast')?.textContent || '',
+                strictCopies: window.__ctStrictCopies?.length || 0,
+                topElId: topEl?.id || topEl?.className || '',
+              };
+            })()`)
+          ),
+      }
+    );
+    const secondClickCopy = await cdp.evaluate(`window.__ctStrictCopies[0] || ''`);
+    assert.ok(
+      secondClickCopy.includes('Smoke restricted webview second click event'),
+      '2nd click sync copy must contain the fresh report fetched on 1st click'
+    );
+    await cdp.evaluate(`(() => {
+      if (window.__ctSyncCap) document.removeEventListener('click', window.__ctSyncCap, true);
+      if (window.__ctOrigFetchDiag) window.fetch = window.__ctOrigFetchDiag;
+      if (window.__ctPrevExecDiag) document.execCommand = window.__ctPrevExecDiag;
+      if (window.__ctOrigClipboardDesc) {
+        Object.defineProperty(navigator, 'clipboard', window.__ctOrigClipboardDesc);
+      } else {
+        delete navigator.clipboard;
+      }
+    })()`);
+    checks.push('diagnostics-filter-and-feedback-report');
 
     // 3) Check all 3 settings scopes in narrow width + sliding segmented pill index
     for (const [idx, scope] of ['plugin', 'global', 'workspace'].entries()) {
@@ -1196,38 +1564,56 @@ if (args.includes('get-conversation-metadata')) {
       document.getElementById('gs-modelGuardPolicy').value = 'custom_allowlist';
       document.getElementById('gs-customAllowedModels').value = 'custom-corp-v4';
       document.getElementById('gs-l2StandardModel-custom').value = 'custom-corp-v4';
-      document.getElementById('gs-l0ControllerModel').value = 'Gemini 4 Neon (XHigh)';
+      const l0Sel = document.getElementById('gs-l0ControllerModel');
+      l0Sel.value = 'Gemini 4 Neon';
+      l0Sel.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('gs-l0ControllerModel-thinking').value = 'high';
+      const l1Sel = document.getElementById('gs-l1LightModel');
+      l1Sel.value = 'Gemini 4 Hydrogen';
+      l1Sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const hOpts = [...document.getElementById('gs-l1LightModel-thinking').options].map((o) => o.value);
+      if (hOpts.includes('minimal') || hOpts.length !== 4) {
+        throw new Error('Hydrogen must strictly offer xhigh/high/medium/low without minimal: ' + hOpts.join(','));
+      }
+      document.getElementById('gs-l1LightModel-thinking').value = 'low';
       document.getElementById('global-settings-form')?.requestSubmit();
     })()`);
     await waitForCondition(
       async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('已保存全局设置')`)),
-      { label: 'global settings saves allowlisted custom-corp-v4' }
+      { label: 'global settings saves allowlisted custom-corp-v4 and independent thinking tiers' }
     );
     const customPropagated = await cdp.evaluate(`(() => {
       const dfHas = [...document.getElementById('df-model').options].some((o) => o.value === 'custom-corp-v4');
       const wsHas = [...document.getElementById('ws-ov-l2StandardModel').options].some((o) => o.value === 'custom-corp-v4');
-      return dfHas && wsHas;
+      const l0Th = document.getElementById('gs-l0ControllerModel-thinking')?.value;
+      const l1Th = document.getElementById('gs-l1LightModel-thinking')?.value;
+      const boostMod = document.getElementById('gs-boostModel')?.value;
+      const boostTh = document.getElementById('gs-boostModel-thinking')?.value;
+      return dfHas && wsHas && l0Th === 'high' && l1Th === 'low' && boostMod === 'Gemini 4 Neon' && boostTh === 'xhigh';
     })()`);
-    assert.equal(customPropagated, true, 'Saved customAllowedModels must sync dynamically into all model <select> pickers');
+    assert.equal(customPropagated, true, 'Saved customAllowedModels & independent per-scenario thinking levels must persist');
     await saveShot('09-settings-global-models-dark.png');
 
-    // Workspace override select + clear-override while form is dirty
+    // Workspace override select + paired thinking select + clear-override while form is dirty
     await cdp.evaluate(`document.querySelector('.seg-btn[data-scope="workspace"]')?.click()`);
     await cdp.evaluate(`(() => {
       document.querySelector('#settings-scope-workspace details.adv-fold').open = true;
       const sel = document.getElementById('ws-ov-l2StandardModel');
-      sel.value = 'Orchestrator (Carbon)';
+      sel.value = 'Gemini 4 Carbon';
       sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const thSel = document.getElementById('ws-ov-l2StandardModel-thinking');
+      thSel.value = 'medium';
+      thSel.dispatchEvent(new Event('change', { bubbles: true }));
       document.getElementById('ws-settings-form')?.requestSubmit();
     })()`);
     await waitForCondition(
       async () =>
         Boolean(
           await cdp.evaluate(
-            `document.getElementById('ov-tag-l2StandardModel')?.textContent?.trim() === '工作区覆盖'`
+            `document.getElementById('ov-tag-l2StandardModel')?.textContent?.trim() === '工作区覆盖' && document.getElementById('ws-ov-l2StandardModel-thinking')?.value === 'medium'`
           )
         ),
-      { label: 'workspace model override saved' }
+      { label: 'workspace model + independent thinking override saved' }
     );
     // Make workspace form dirty on another field, then click 继承 (.ws-clear-ov) on l2StandardModel
     await cdp.evaluate(`(() => {
@@ -1240,10 +1626,10 @@ if (args.includes('get-conversation-metadata')) {
       async () =>
         Boolean(
           await cdp.evaluate(
-            `document.getElementById('ws-ov-l2StandardModel')?.value === '' && document.getElementById('ov-tag-l2StandardModel')?.textContent?.trim() === '继承全局'`
+            `document.getElementById('ws-ov-l2StandardModel')?.value === '' && document.getElementById('ws-ov-l2StandardModel-thinking')?.classList.contains('hidden') && document.getElementById('ov-tag-l2StandardModel')?.textContent?.trim() === '继承全局'`
           )
         ),
-      { label: 'ws-clear-ov resets select & badge even when workspace form is dirty' }
+      { label: 'ws-clear-ov resets select, hides thinking select & resets badge even when workspace form is dirty' }
     );
     await saveShot('10-settings-ws-models-dark.png');
     checks.push('settings-global-guard-allowlist-and-ws-override-clear');
@@ -1320,6 +1706,66 @@ if (args.includes('get-conversation-metadata')) {
     assert.equal(domPreserved, true, 'setHtmlIfChanged must skip innerHTML teardown when snapshot HTML is unchanged');
     checks.push('zero-thrash-dom-memoization');
 
+    // 4b) Workspace switch must not blank #boost-radar-list (__ctHtmlSig cache desync) or leave /boost pill stuck active
+    await cdp.evaluate(`(() => {
+      document.querySelector('.tab[data-tab="sessions"]')?.click();
+    })()`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `(document.getElementById('boost-radar-list')?.textContent || '').trim().length > 0`
+          )
+        ),
+      {
+        label: 'boost radar populated on ws before workspace switch',
+        getDebugInfo: async () =>
+          JSON.stringify(
+            await cdp.evaluate(`({
+              tab: document.querySelector('.tab.active')?.dataset.tab || '',
+              radarHtml: document.getElementById('boost-radar-list')?.innerHTML || '',
+              radarSig: document.getElementById('boost-radar-list')?.__ctHtmlSig,
+              badge: document.getElementById('boost-radar-badge')?.textContent || '',
+              wsVal: document.getElementById('ws-select')?.value || '',
+              consoleErrors: ${JSON.stringify(consoleErrors)},
+              pageExceptions: ${JSON.stringify(pageExceptions)},
+            })`)
+          ),
+      }
+    );
+    await cdp.evaluate(`(() => {
+      const df = document.getElementById('dispatch-form');
+      if (df?.classList.contains('hidden')) document.getElementById('toggle-dispatch-btn')?.click();
+      document.querySelector('#df-mode-pills .mode-pill[data-slash="/boost"]')?.click();
+      const wsSel = document.getElementById('ws-select');
+      wsSel.value = ${JSON.stringify(wsClean)};
+      wsSel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitForCondition(
+      async () => (await cdp.evaluate(`document.getElementById('ws-select')?.value`)) === wsClean,
+      { label: 'switched to wsClean' }
+    );
+    await new Promise((r) => setTimeout(r, 120));
+    await cdp.evaluate(`(() => {
+      const wsSel = document.getElementById('ws-select');
+      wsSel.value = ${JSON.stringify(ws)};
+      wsSel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(`(() => {
+            const wsOk = document.getElementById('ws-select')?.value === ${JSON.stringify(ws)};
+            const radarText = (document.getElementById('boost-radar-list')?.textContent || '').trim();
+            const boostPillActive = document.querySelector('#df-mode-pills .mode-pill[data-slash="/boost"]')?.classList.contains('active');
+            const bannerHidden = document.getElementById('df-boost-banner')?.classList.contains('hidden');
+            return wsOk && radarText.length > 0 && !boostPillActive && bannerHidden;
+          })()`)
+        ),
+      { label: 'workspace switch restores boost radar text and resets /boost pill state' }
+    );
+    checks.push('workspace-switch-boost-radar-and-pill-reset');
+
     // 5) Resize to wide 960x844 and check overview & sessions
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 960,
@@ -1332,6 +1778,353 @@ if (args.includes('get-conversation-metadata')) {
     const wideOverflow = await cdp.evaluate(`document.documentElement.scrollWidth <= window.innerWidth + 2`);
     assert.equal(wideOverflow, true, 'Wide viewport should have zero horizontal overflow');
     checks.push('wide-960:sessions');
+
+    // 5b) Regression checks: #reload-latest-btn must invoke refresh() without ReferenceError, online .send-learn-btn sends [CT_LEARN_REQUEST],
+    //     and live h2c LS double verifies roadmap .rm-draft-boost-btn end-to-end (draftCreated=true, toggleConversation, #sdm-open-btn, IDLE 待发送 badge, and honest copied=false modal copy)
+    const callsBeforeSessionLearn = readFileSync(mockCallsFile, 'utf8').trim().split('\n').filter(Boolean).length;
+    await cdp.evaluate(`document.querySelector('.send-learn-btn')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('结构化经验复盘指令')`)),
+      { label: 'online .send-learn-btn sends [CT_LEARN_REQUEST]' }
+    );
+    const sessLearnCalls = readFileSync(mockCallsFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .slice(callsBeforeSessionLearn)
+      .map((l) => JSON.parse(l));
+    const slCall = sessLearnCalls.find((args) => Array.isArray(args) && args.includes('send-message'));
+    assert.ok(slCall, 'online .send-learn-btn must call agentapi send-message');
+    const slMsg = String(slCall[slCall.length - 1] || '');
+    assert.ok(slMsg.startsWith('[CT_LEARN_REQUEST]'), 'online .send-learn-btn must send [CT_LEARN_REQUEST]');
+    assert.equal(slMsg.startsWith('/learn'), false, 'online .send-learn-btn must NOT send plain-text /learn');
+
+    await cdp.evaluate(`(() => {
+      document.getElementById('conflict-banner')?.classList.remove('hidden');
+      document.getElementById('reload-latest-btn')?.click();
+    })()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`document.getElementById('toast')?.textContent?.includes('已重载外部最新台账与路线图')`)),
+      { label: '#reload-latest-btn invokes refresh() cleanly without ReferenceError' }
+    );
+    checks.push('reload-latest-btn-and-online-session-learn');
+
+    const smokeDraftConvId = makeConvId('d', '9', '4', '9', 'a');
+    const smokeH2CreateCalls = [];
+    const smokeH2Ls = createHttp2Server((h2Req, h2Res) => {
+      let raw = '';
+      h2Req.on('data', (c) => {
+        raw += c;
+      });
+      h2Req.on('end', () => {
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (h2Req.url === '/product.v1.ConversationService/CreateConversation') {
+          smokeH2CreateCalls.push(parsed);
+          h2Res.writeHead(200, { 'content-type': 'application/json' });
+          h2Res.end(
+            JSON.stringify({
+              conversation: {
+                id: smokeDraftConvId,
+                metadata: { projectId: parsed.projectId || '', tags: parsed.tags || [] },
+                annotations: { title: parsed.title || '' },
+                state: { runState: 'RUN_STATE_IDLE' },
+              },
+            })
+          );
+          return;
+        }
+        if (h2Req.url === '/product.v1.ConversationService/ListConversations') {
+          h2Res.writeHead(200, { 'content-type': 'application/json' });
+          h2Res.end(
+            JSON.stringify({
+              conversations: [
+                {
+                  id: smokeDraftConvId,
+                  metadata: { projectId: '', rootConversationId: smokeDraftConvId },
+                  annotations: { title: 'W2 空白预建验证 (/boost)' },
+                  state: { summary: '', runState: 'RUN_STATE_IDLE' },
+                },
+              ],
+            })
+          );
+          return;
+        }
+        h2Res.writeHead(404, { 'content-type': 'application/json' });
+        h2Res.end(JSON.stringify({ code: 'unimplemented', message: 'not found' }));
+      });
+    });
+    await new Promise((r) => smokeH2Ls.listen(0, '127.0.0.1', r));
+    try {
+      process.env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${smokeH2Ls.address().port}`;
+      process.env.ANTIGRAVITY_CSRF_TOKEN = 'smoke-h2-csrf';
+      clearBoostDiscoveryCache();
+      await cdp.evaluate(`document.getElementById('refresh-btn')?.click()`);
+      await new Promise((r) => setTimeout(r, 150));
+
+      // Install toggleConversation spy & simulate blocked clipboard to verify honest copied=false modal copy
+      await cdp.evaluate(`(() => {
+        window.__smokeToggledIds = [];
+        window.sidecar = window.sidecar || {};
+        window.sidecar.ui = {
+          ...(window.sidecar.ui || {}),
+          toggleConversation: (cid) => { window.__smokeToggledIds.push(String(cid || '')); },
+        };
+        window.__origExecCmdForDraft = document.execCommand.bind(document);
+        document.execCommand = () => false;
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async () => { throw new Error('clipboard blocked'); } },
+          configurable: true,
+        });
+        document.querySelector('.tab[data-tab="roadmap"]')?.click();
+      })()`);
+      await waitForCondition(
+        async () => Boolean(await cdp.evaluate(`Boolean(document.querySelector('.rm-draft-boost-btn[data-id="W2"]'))`)),
+        { label: 'roadmap renders .rm-draft-boost-btn for ready node W2' }
+      );
+      await cdp.evaluate(`document.querySelector('.rm-draft-boost-btn[data-id="W2"]')?.click()`);
+      await waitForCondition(
+        async () => Boolean(await cdp.evaluate(`!document.getElementById('slash-draft-modal')?.classList.contains('hidden')`)),
+        { label: 'live h2c .rm-draft-boost-btn opens modal' }
+      );
+      const h2DraftMeta = await cdp.evaluate(`(() => {
+        const openBtn = document.getElementById('sdm-open-btn');
+        const openVisible = Boolean(openBtn && !openBtn.classList.contains('hidden'));
+        openBtn?.click();
+        return {
+          title: document.getElementById('sdm-title')?.textContent || '',
+          msg: document.getElementById('sdm-message')?.textContent || '',
+          prompt: document.getElementById('sdm-prompt')?.value || '',
+          openVisible,
+          toggled: window.__smokeToggledIds.slice(),
+        };
+      })()`);
+      assert.equal(smokeH2CreateCalls.length, 1, 'live h2c .rm-draft-boost-btn must invoke CreateConversation once');
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(smokeH2CreateCalls[0], 'prompt'),
+        false,
+        'live h2c CreateConversation must omit prompt for blank idle draft window'
+      );
+      assert.equal(h2DraftMeta.openVisible, true, '#sdm-open-btn must be visible when draftCreated=true');
+      assert.deepEqual(
+        h2DraftMeta.toggled,
+        [smokeDraftConvId, smokeDraftConvId],
+        'toggleConversation must be called on creation AND when clicking #sdm-open-btn'
+      );
+      assert.equal(/^\/boost(?=$|\s)/i.test(h2DraftMeta.prompt.trim()), false, 'h2c draft prompt must strip pseudo /boost');
+      assert.ok(
+        h2DraftMeta.title.includes('请手动复制') && h2DraftMeta.msg.includes('受限'),
+        `When clipboard copy fails, modal must honestly notify user instead of claiming copied (got: ${h2DraftMeta.title} / ${h2DraftMeta.msg})`
+      );
+      await cdp.evaluate(`(() => {
+        if (window.__origExecCmdForDraft) document.execCommand = window.__origExecCmdForDraft;
+        document.getElementById('sdm-done-btn')?.click();
+        document.querySelector('.tab[data-tab="sessions"]')?.click();
+      })()`);
+      await waitForCondition(
+        async () =>
+          Boolean(
+            await cdp.evaluate(`(() => {
+              const activeTxt = document.getElementById('active-sessions-list')?.textContent || '';
+              return activeTxt.includes(${JSON.stringify(smokeDraftConvId.slice(0, 8))}) && activeTxt.includes('未激活(纯文本)');
+            })()`)
+          ),
+        { label: 'live h2c draft window appears in active sessions with 未激活(纯文本) badge' }
+      );
+      await cdp.evaluate(`document.getElementById('boost-discover-btn')?.click()`);
+      await waitForCondition(
+        async () =>
+          Boolean(
+            await cdp.evaluate(`(() => {
+              const radarTxt = document.getElementById('boost-radar-list')?.textContent || '';
+              return radarTxt.includes(${JSON.stringify(smokeDraftConvId.slice(0, 8))}) && radarTxt.includes('待发送');
+            })()`)
+          ),
+        { label: 'empty 0-step h2c draft window renders 待发送 (IDLE) badge in Boost radar instead of 已完成' }
+      );
+      checks.push('live-h2c-roadmap-draft-window-and-honest-copy-fail');
+    } finally {
+      clearBoostDiscoveryCache();
+      delete process.env.ANTIGRAVITY_LS_ADDRESS;
+      delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+      await new Promise((r) => smokeH2Ls.close(r));
+    }
+
+    // 6) Genuine no-agentapi degradation mode: exercise EVERY clipboard fallback button in real Chromium
+    const emptyBinDir = join(sb.dir, 'empty-bin');
+    mkdirSync(emptyBinDir, { recursive: true });
+    upsertInboxItem(dataDir, ws, {
+      dedupKey: 'smoke-noapi-p1',
+      priority: 'P1',
+      kind: 'worker_done',
+      source: 'hook',
+      convId: swarmImplId,
+      title: '无 agentapi 离线通知测试',
+      summary: '验证离线复制降级链路',
+    });
+    delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+    process.env.PATH = emptyBinDir;
+    process.env.HOME = sb.dir;
+
+    const noApiToken = 'smoke-noapi-token';
+    noApiServer = new ControlTowerServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: noApiToken,
+    });
+    const noApiStarted = await noApiServer.start();
+    const noApiUrl = `http://127.0.0.1:${noApiStarted.port}/?token=${encodeURIComponent(noApiToken)}`;
+    await cdp.send('Page.navigate', { url: noApiUrl });
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`window.__CT_BOOTED__ === true`)),
+      { label: 'no-agentapi page boot' }
+    );
+    await cdp.evaluate(`window.__ctEmitWsChange([${JSON.stringify(ws)}])`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `document.getElementById('df-submit-btn')?.textContent?.trim() === '复制完整开场指令'`
+          )
+        ),
+      { label: 'no-agentapi page bound workspace with offline submit label' }
+    );
+
+    await cdp.evaluate(`(() => {
+      window.__ctCopied = [];
+      delete window.sidecar;
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async (txt) => {
+            window.__ctCopied.push(String(txt || ''));
+          },
+        },
+        configurable: true,
+      });
+    })()`);
+
+    // 6a) Overview offline fallbacks: [CT_LEARN_REQUEST], jump-ctrl copy fallback, inbox deliver-all & per-item deliver
+    await cdp.evaluate(`document.getElementById('ctrl-learn-btn')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`window.__ctCopied.some((t) => t.startsWith('[CT_LEARN_REQUEST]'))`)),
+      { label: 'no-agentapi ctrl-learn-btn copies [CT_LEARN_REQUEST] prompt' }
+    );
+    await cdp.evaluate(`document.getElementById('jump-ctrl-btn')?.click()`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `window.__ctCopied.includes(${JSON.stringify(ctrlId)}) && document.getElementById('toast')?.textContent?.includes('已复制总控 ID')`
+          )
+        ),
+      { label: 'jump-ctrl-btn falls back to copying ctrlId when sidecar bridge is absent' }
+    );
+    await cdp.evaluate(`document.getElementById('inbox-deliver-all-btn')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`window.__ctCopied.some((t) => t.includes('[CT_INBOX_DELIVER]'))`)),
+      { label: 'no-agentapi inbox-deliver-all-btn copies digest' }
+    );
+    const beforeSingleInbox = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`document.querySelector('.inbox-deliver-btn')?.click()`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await cdp.evaluate(
+            `window.__ctCopied.length > ${beforeSingleInbox} && window.__ctCopied[window.__ctCopied.length - 1].includes('[CT_INBOX_DELIVER]')`
+          )
+        ),
+      { label: 'no-agentapi per-item inbox-deliver-btn copies item' }
+    );
+
+    // 6b) Sessions offline fallbacks: normal dispatch template (lock placeholder replaced!), /boost template, notify-ctrl, send-learn, swarm-cleanup, jump-conv
+    await cdp.evaluate(`(() => {
+      document.querySelector('.tab[data-tab="sessions"]')?.click();
+    })()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`!document.getElementById('tab-sessions')?.classList.contains('hidden')`)),
+      { label: 'no-agentapi switched to sessions tab' }
+    );
+    const beforeNormalDispatch = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`(() => {
+      document.getElementById('toggle-dispatch-btn')?.click();
+      document.getElementById('df-topic').value = '离线模板锁占位测试';
+      document.getElementById('df-prompt').value = '核实无原始尖括号残留';
+      document.getElementById('dispatch-form')?.requestSubmit();
+    })()`);
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopied.length`)) > beforeNormalDispatch,
+      { label: 'no-agentapi normal dispatch-form submit copies filled prompt' }
+    );
+    const copiedNormalPrompt = await cdp.evaluate(`window.__ctCopied[window.__ctCopied.length - 1]`);
+    assert.ok(copiedNormalPrompt.includes('离线模板锁占位测试'), 'Normal offline prompt must include topic');
+    assert.ok(copiedNormalPrompt.includes(ctrlId), 'Normal offline prompt must include controllerId');
+    assert.equal(
+      copiedNormalPrompt.includes('<【纯离线开发'),
+      false,
+      'Normal offline prompt must replace the real lock boundary placeholder from templates.md'
+    );
+
+    const beforeBoostDispatch = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`(() => {
+      document.querySelector('#df-mode-pills .mode-pill[data-slash="/boost"]')?.click();
+      document.getElementById('df-topic').value = '离线Boost攻坚主题';
+      document.getElementById('df-prompt').value = '前序假设需独立证伪';
+      document.getElementById('dispatch-form')?.requestSubmit();
+    })()`);
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopied.length`)) > beforeBoostDispatch,
+      { label: 'no-agentapi /boost dispatch-form submit copies boostTemplate' }
+    );
+    const copiedBoostPrompt = await cdp.evaluate(`window.__ctCopied[window.__ctCopied.length - 1]`);
+    assert.equal(/^\/boost(?=$|\s)/i.test(copiedBoostPrompt.trim()), false, 'Boost offline draft prompt must NOT include pseudo /boost prefix');
+    assert.ok(copiedBoostPrompt.includes('离线Boost攻坚主题'), 'Boost offline prompt must fill target problem');
+    assert.ok(copiedBoostPrompt.includes('前序假设需独立证伪'), 'Boost offline prompt must fill prior assumption');
+    assert.ok(copiedBoostPrompt.includes(ctrlId), 'Boost offline prompt must fill controllerId');
+    await cdp.evaluate(`document.getElementById('sdm-done-btn')?.click()`);
+
+    const beforeAuxClicks = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`(() => {
+      document.querySelector('.notify-ctrl-btn')?.click();
+      document.querySelector('.send-learn-btn')?.click();
+      document.getElementById('swarm-cleanup-btn')?.click();
+      document.querySelector('.jump-conv-btn')?.click();
+    })()`);
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopied.length`)) >= beforeAuxClicks + 4,
+      { label: 'no-agentapi sessions fallback buttons copy cleanly' }
+    );
+    const auxCopies = await cdp.evaluate(`window.__ctCopied.slice(${beforeAuxClicks})`);
+    assert.ok(auxCopies.some((t) => t.startsWith('[CT_LEARN_REQUEST]')), 'send-learn-btn fallback must copy [CT_LEARN_REQUEST] prompt');
+    assert.equal(auxCopies.some((t) => t.startsWith('/learn ')), false, 'send-learn-btn fallback must NOT copy plain-text /learn prefix');
+    assert.ok(auxCopies.some((t) => t.includes('[CT_SWARM_CLEANUP]')), 'swarm-cleanup-btn fallback must copy cleanup message');
+
+    // 6c) Roadmap offline fallbacks: hidden dispatch + /boost dispatch on ready node W2
+    await cdp.evaluate(`document.querySelector('.tab[data-tab="roadmap"]')?.click()`);
+    await waitForCondition(
+      async () => Boolean(await cdp.evaluate(`Boolean(document.querySelector('.rm-dispatch-hidden-btn[data-id="W2"]'))`)),
+      { label: 'no-agentapi roadmap tab shows W2 dispatch buttons' }
+    );
+    const beforeRmHidden = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`document.querySelector('.rm-dispatch-hidden-btn[data-id="W2"]')?.click()`);
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopied.length`)) > beforeRmHidden,
+      { label: 'no-agentapi rm-dispatch-hidden-btn copies dispatch prompt' }
+    );
+    const copiedRmHidden = await cdp.evaluate(`window.__ctCopied[window.__ctCopied.length - 1]`);
+    assert.ok(copiedRmHidden.includes('[CT_ROADMAP_DISPATCH]'));
+
+    const beforeRmBoost = Number(await cdp.evaluate(`window.__ctCopied.length`));
+    await cdp.evaluate(`document.querySelector('.rm-dispatch-boost-btn[data-id="W2"]')?.click()`);
+    await waitForCondition(
+      async () => Number(await cdp.evaluate(`window.__ctCopied.length`)) > beforeRmBoost,
+      { label: 'no-agentapi rm-dispatch-boost-btn copies /boost prompt' }
+    );
+    const copiedRmBoost = await cdp.evaluate(`window.__ctCopied[window.__ctCopied.length - 1]`);
+    assert.equal(/^\/boost(?=$|\s)/i.test(copiedRmBoost.trim()), false, 'no-agentapi rm-dispatch-boost-btn must copy clean prefix-free contract prompt');
+    assert.ok(copiedRmBoost.includes('W2'), 'no-agentapi rm-dispatch-boost-btn must copy W2 contract body');
+    await cdp.evaluate(`document.getElementById('sdm-done-btn')?.click()`);
+    checks.push('no-agentapi-offline-degradation-all-buttons');
 
     assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join(' | ')}`);
     assert.deepEqual(pageExceptions, [], `Uncaught page exceptions: ${pageExceptions.join(' | ')}`);
@@ -1363,6 +2156,9 @@ if (args.includes('get-conversation-metadata')) {
         // ignore
       }
       await waitExit;
+    }
+    if (noApiServer) {
+      await noApiServer.close();
     }
     if (serverInstance) {
       await serverInstance.close();

@@ -8,7 +8,7 @@ export function makeSandbox(prefix = 'ct-test-') {
   return {
     dir,
     cleanup() {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
     },
   };
 }
